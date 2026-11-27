@@ -10,10 +10,13 @@
   },
   "dependencies": {
     "@auth0/nextjs-auth0": "^4.33.0",
+    "@carbon/icons-react": "^11.92.0",
+    "@carbon/react": "^1.121.0",
     "@supabase/supabase-js": "^2.119.2",
     "next": "16.4.6",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "sass": "^1.108.2"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",

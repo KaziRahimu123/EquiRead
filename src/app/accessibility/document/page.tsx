@@ -1,67 +1,198 @@
+"use client";
+
+import { useState } from "react";
+import {
+  FileUploaderDropContainer,
+  FileUploaderItem,
+  RadioButtonGroup,
+  RadioButton,
+  TextInput,
+  Button,
+  Tile,
+  Tag,
+  InlineNotification,
+} from "@carbon/react";
+import {
+  DocumentAdd,
+  CheckmarkFilled,
+  DocumentPdf,
+} from "@carbon/icons-react";
 import { PageShell } from "@/components/page-shell";
 import { Card } from "@/components/card";
 
-export const metadata = { title: "Document Remediation — EquiRead" };
+const improvements = [
+  "Clear headings so screen readers can jump between sections",
+  "Natural reading order from top to bottom",
+  "Helpful descriptions added to every image and chart",
+  "Tables formatted so rows and columns make sense out loud",
+  "Clear labels on every form box and button",
+  "Proper document name and language set automatically",
+];
 
 export default function DocumentRemediationPage() {
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [outputFormat, setOutputFormat] = useState("pdf");
+  const [documentTitle, setDocumentTitle] = useState("");
+
+  const handleAddFiles = (
+    _: React.SyntheticEvent<HTMLElement>,
+    { addedFiles }: { addedFiles: File[] }
+  ) => {
+    if (addedFiles && addedFiles.length > 0) {
+      const file = addedFiles[0];
+      setSelectedFile(file);
+      if (!documentTitle) {
+        setDocumentTitle(file.name.replace(/\.[^/.]+$/, ""));
+      }
+    }
+  };
+
   return (
     <PageShell
-      title="Document Remediation"
-      description="Upload PDFs, Word documents and presentations to generate accessible, properly tagged versions that comply with PDF/UA and WCAG."
-      badge="Remediation"
+      title="Make a Document Accessible"
+      description="Upload a PDF, Word file, or slide deck and we will turn it into an easy-to-read version that works smoothly with screen readers."
+      badge="Documents"
       badgeVariant="green"
     >
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2">
-          <Card title="Upload Document">
-            <form className="flex flex-col gap-4">
-              <div className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-zinc-200 p-10 text-center">
-                <span className="text-3xl">📄</span>
-                <p className="mt-3 text-sm font-medium text-zinc-700">
-                  Drag and drop your document here
+        <div className="flex flex-col gap-6 lg:col-span-2">
+          <Card title="Create an Accessible File">
+            <form
+              className="flex flex-col gap-6"
+              onSubmit={(e) => e.preventDefault()}
+            >
+              <div>
+                <p
+                  className="text-sm font-medium text-[#161616]"
+                  style={{ marginBottom: "0.5rem" }}
+                >
+                  1. Choose your file (PDF, Word, or PowerPoint — up to 50 MB)
                 </p>
-                <p className="mt-1 text-xs text-zinc-400">
-                  Supports PDF, DOCX, PPTX — up to 50 MB
-                </p>
-                <label className="mt-4 cursor-pointer rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50">
-                  Browse Files
-                  <input type="file" accept=".pdf,.docx,.pptx" className="sr-only" />
-                </label>
+                <div
+                  style={{
+                    border: "2px dashed #0f62fe",
+                    backgroundColor: "#f4f4f4",
+                    padding: "1rem",
+                  }}
+                >
+                  <FileUploaderDropContainer
+                    accept={[".pdf", ".docx", ".pptx"]}
+                    labelText="Drop your file here, or click to choose from your computer"
+                    multiple={false}
+                    onAddFiles={handleAddFiles}
+                  />
+                </div>
+
+                {selectedFile && (
+                  <div style={{ marginTop: "1rem" }}>
+                    <FileUploaderItem
+                      name={selectedFile.name}
+                      status="edit"
+                      size="lg"
+                      onDelete={() => setSelectedFile(null)}
+                    />
+                  </div>
+                )}
               </div>
-              <button
-                type="submit"
-                className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+
+              <TextInput
+                id="remediated-doc-title"
+                labelText="2. Document Name"
+                placeholder="e.g. Fall Semester Course Syllabus"
+                helperText="Screen readers read this name out loud when someone opens your file."
+                value={documentTitle}
+                onChange={(e) => setDocumentTitle(e.target.value)}
+              />
+
+              <RadioButtonGroup
+                legendText="3. How would you like to download it?"
+                name="output-format"
+                orientation="vertical"
+                valueSelected={outputFormat}
+                onChange={(val) => setOutputFormat(String(val))}
               >
-                Start Remediation
-              </button>
+                <RadioButton
+                  id="fmt-pdf"
+                  value="pdf"
+                  labelText="Accessible PDF (.pdf) — Best for sharing, printing, and reading with screen readers"
+                />
+                <RadioButton
+                  id="fmt-html"
+                  value="html"
+                  labelText="Web Page (.html) — Easy to read on phones and adjustable in any browser"
+                />
+                <RadioButton
+                  id="fmt-docx"
+                  value="docx"
+                  labelText="Word Document (.docx) — Best if you still want to edit the text yourself"
+                />
+              </RadioButtonGroup>
+
+              <div>
+                <Button
+                  type="submit"
+                  kind="primary"
+                  size="lg"
+                  renderIcon={DocumentAdd}
+                  disabled={!selectedFile}
+                >
+                  Create Accessible File
+                </Button>
+              </div>
             </form>
           </Card>
 
-          <div className="mt-4 rounded-xl border border-zinc-200 bg-white p-6">
-            <p className="text-sm text-zinc-400">
-              Uploaded documents will appear here with their remediation status.
-            </p>
-          </div>
+          <Tile className="border border-[#e0e0e0] bg-[#ffffff]">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-[#161616]">
+                Your Ready Files
+              </h2>
+              <Tag type="cool-gray" size="sm">
+                Ready to Download
+              </Tag>
+            </div>
+            <div style={{ marginTop: "1rem" }}>
+              <InlineNotification
+                kind="info"
+                title="Nothing created yet:"
+                subtitle="Choose a file above and click Create Accessible File to get your accessible copy."
+                lowContrast
+                hideCloseButton
+              />
+            </div>
+          </Tile>
         </div>
 
-        <aside className="flex flex-col gap-4">
-          <Card title="Remediation Includes">
-            <ul className="mt-1 space-y-2 text-sm text-zinc-500">
-              <li>✓ Tagged PDF structure</li>
-              <li>✓ Reading order correction</li>
-              <li>✓ Alt text for embedded images</li>
-              <li>✓ Table accessibility</li>
-              <li>✓ Form field labels</li>
-              <li>✓ Language metadata</li>
-              <li>✓ PDF/UA compliance</li>
+        <aside className="flex flex-col gap-6">
+          <Card title="How We Improve Your File">
+            <ul className="mt-2 flex flex-col gap-2.5">
+              {improvements.map((item) => (
+                <li
+                  key={item}
+                  className="flex items-start gap-2 text-sm text-[#525252]"
+                >
+                  <CheckmarkFilled
+                    size={16}
+                    className="mt-0.5 shrink-0 text-[#198038]"
+                  />
+                  <span>{item}</span>
+                </li>
+              ))}
             </ul>
           </Card>
-          <Card title="Supported Formats">
-            <ul className="mt-1 space-y-1 text-sm text-zinc-500">
-              <li>PDF (.pdf)</li>
-              <li>Word (.docx)</li>
-              <li>PowerPoint (.pptx)</li>
-            </ul>
+
+          <Card title="Files You Can Upload">
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Tag type="red" size="md" renderIcon={DocumentPdf}>
+                PDF (.pdf)
+              </Tag>
+              <Tag type="blue" size="md">
+                Word (.docx)
+              </Tag>
+              <Tag type="purple" size="md">
+                PowerPoint (.pptx)
+              </Tag>
+            </div>
           </Card>
         </aside>
       </div>

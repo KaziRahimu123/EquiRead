@@ -1,18 +1,20 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { IBM_Plex_Sans, IBM_Plex_Mono } from "next/font/google";
 import { connection } from "next/server";
 import "./globals.css";
 import { Nav } from "@/components/nav";
 import { getSession } from "@/lib/auth/authorization";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const ibmPlexSans = IBM_Plex_Sans({
   subsets: ["latin"],
+  weight: ["300", "400", "500", "600", "700"],
+  variable: "--font-ibm-plex-sans",
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const ibmPlexMono = IBM_Plex_Mono({
   subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-ibm-plex-mono",
 });
 
 export const metadata: Metadata = {
@@ -29,17 +31,24 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${ibmPlexSans.variable} ${ibmPlexMono.variable} h-full antialiased`}
     >
-      <body className="flex min-h-full flex-col bg-zinc-50 text-zinc-900">
+      <body className="flex min-h-full flex-col bg-[#f4f4f4] text-[#161616]">
         <Nav
           isAuthenticated={!!session}
           userEmail={session?.user?.email ?? null}
           userRole={null /* role resolved per-page from DB */}
         />
-        <div className="flex flex-1 flex-col">{children}</div>
-        <footer className="border-t border-zinc-200 bg-white py-6 text-center text-xs text-zinc-400">
-          © {new Date().getFullYear()} EquiRead. Accessible by Design.
+        <div id="main-content" className="flex flex-1 flex-col pt-12">
+          {children}
+        </div>
+        <footer className="carbon-footer border-t border-[#e0e0e0] bg-[#ffffff] text-xs text-[#525252]">
+          <div className="mx-auto flex max-w-[1584px] flex-col items-center justify-between gap-2 sm:flex-row">
+            <span>
+              © {new Date().getFullYear()} EquiRead — Built with IBM Carbon Design System
+            </span>
+            <span>WCAG 2.2 AA · PDF/UA · WAI-ARIA Compliant</span>
+          </div>
         </footer>
       </body>
     </html>

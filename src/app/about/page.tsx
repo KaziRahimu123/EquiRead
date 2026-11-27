@@ -1,7 +1,8 @@
+"use client";
+
+import { Tile, Tag } from "@carbon/react";
 import { PageShell } from "@/components/page-shell";
 import { Card } from "@/components/card";
-
-export const metadata = { title: "About — EquiRead" };
 
 const values = [
   {
@@ -22,25 +23,38 @@ const values = [
   },
 ];
 
+const techStack = [
+  "Next.js 16",
+  "IBM Carbon Design System",
+  "TypeScript",
+  "Tailwind CSS",
+  "Supabase",
+  "pgvector",
+  "Auth0",
+  "Vercel",
+];
+
 export default function AboutPage() {
   return (
     <PageShell
       title="About EquiRead"
       description="EquiRead was built to close the digital accessibility gap — making every piece of digital content readable, navigable and understandable for everyone."
+      badge="Platform"
+      badgeVariant="blue"
     >
       <div className="grid gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-zinc-200 bg-white p-8">
-          <h2 className="text-lg font-semibold text-zinc-900">Our Mission</h2>
-          <p className="mt-3 text-sm leading-relaxed text-zinc-500">
+        <Tile className="border border-[#e0e0e0] bg-[#ffffff] p-8">
+          <h2 className="text-xl font-normal text-[#161616]">Our Mission</h2>
+          <p className="mt-4 text-sm leading-relaxed text-[#525252]">
             Approximately 1.3 billion people worldwide live with some form of disability. Despite
             accessibility legislation like the ADA, Section 508 and the European Accessibility Act,
             the majority of digital content still fails basic accessibility standards.
           </p>
-          <p className="mt-3 text-sm leading-relaxed text-zinc-500">
+          <p className="mt-4 text-sm leading-relaxed text-[#525252]">
             EquiRead provides individuals and organisations with the tools to audit, remediate and
             deliver accessible content — without specialist accessibility expertise.
           </p>
-        </div>
+        </Tile>
 
         <div className="grid gap-4">
           {values.map((v) => (
@@ -49,21 +63,16 @@ export default function AboutPage() {
         </div>
       </div>
 
-      <div className="mt-6 rounded-xl border border-zinc-200 bg-white p-8">
-        <h2 className="text-lg font-semibold text-zinc-900">Technology Stack</h2>
+      <Tile className="mt-6 border border-[#e0e0e0] bg-[#ffffff] p-8">
+        <h2 className="text-lg font-normal text-[#161616]">Technology Stack</h2>
         <div className="mt-4 flex flex-wrap gap-2">
-          {["Next.js 15", "TypeScript", "Tailwind CSS", "Supabase", "pgvector", "Auth0", "Vercel"].map(
-            (tech) => (
-              <span
-                key={tech}
-                className="rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs font-medium text-zinc-600"
-              >
-                {tech}
-              </span>
-            )
-          )}
+          {techStack.map((tech) => (
+            <Tag key={tech} type="cool-gray" size="md">
+              {tech}
+            </Tag>
+          ))}
         </div>
-      </div>
+      </Tile>
     </PageShell>
   );
 }

@@ -1,16 +1,45 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  Header,
+  HeaderContainer,
+  HeaderName,
+  HeaderNavigation,
+  HeaderMenuItem,
+  HeaderMenuButton,
+  HeaderGlobalBar,
+  HeaderGlobalAction,
+  SideNav,
+  SideNavItems,
+  SideNavLink,
+  SkipToContent,
+  Tag,
+  Button,
+} from "@carbon/react";
+import {
+  Login,
+  Logout,
+  Settings,
+  Home,
+  Globe,
+  Document,
+  Image as ImageIcon,
+  Book,
+  Dashboard,
+  Information,
+} from "@carbon/icons-react";
+import { EquiReadLogo } from "@/components/equiread-logo";
 
 const navLinks = [
-  { href: "/", label: "Home" },
-  { href: "/accessibility/website", label: "Website Accessibility" },
-  { href: "/accessibility/document", label: "Document Remediation" },
-  { href: "/accessibility/image", label: "Image Accessibility" },
-  { href: "/reader", label: "Universal Reader" },
-  { href: "/dashboard", label: "Dashboard" },
-  { href: "/about", label: "About" },
+  { href: "/", label: "Home", icon: Home },
+  { href: "/accessibility/website", label: "Check Website", icon: Globe },
+  { href: "/accessibility/document", label: "Accessible Docs", icon: Document },
+  { href: "/accessibility/image", label: "Images & Alt Text", icon: ImageIcon },
+  { href: "/reader", label: "Easy-Read Mode", icon: Book },
+  { href: "/dashboard", label: "Dashboard", icon: Dashboard },
+  { href: "/about", label: "About", icon: Information },
 ];
 
 interface NavProps {
@@ -21,64 +50,114 @@ interface NavProps {
 
 export function Nav({ userRole, userEmail, isAuthenticated }: NavProps) {
   const pathname = usePathname();
+  const router = useRouter();
 
   return (
-    <header className="sticky top-0 z-40 border-b border-zinc-200 bg-white/90 backdrop-blur">
-      <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-3">
-        {/* Brand */}
-        <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight text-zinc-900">
-          <span className="text-blue-600">Equi</span>Read
-          {userRole === "administrator" && (
-            <span className="ml-2 rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-violet-700">
-              Admin
+    <HeaderContainer
+      render={({ isSideNavExpanded, onClickSideNavExpand }) => (
+        <Header aria-label="EquiRead Platform">
+          <SkipToContent />
+          <HeaderMenuButton
+            aria-label={isSideNavExpanded ? "Close menu" : "Open menu"}
+            onClick={onClickSideNavExpand}
+            isActive={isSideNavExpanded}
+            aria-expanded={isSideNavExpanded}
+          />
+          <HeaderName as={Link} href="/" prefix="">
+            <span className="inline-flex items-center gap-2.5">
+              <EquiReadLogo size={24} />
+              <span>EquiRead</span>
             </span>
-          )}
-        </Link>
+            {userRole === "administrator" && (
+              <Tag type="purple" size="sm" className="ml-2">
+                Admin
+              </Tag>
+            )}
+          </HeaderName>
 
-        {/* Desktop nav */}
-        <nav className="hidden items-center gap-1 md:flex">
-          {navLinks.map(({ href, label }) => (
-            <Link
-              key={href}
-              href={href}
-              className={`rounded-md px-3 py-1.5 text-sm transition-colors ${
-                pathname === href
-                  ? "bg-zinc-100 text-zinc-900 font-medium"
-                  : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-50"
-              }`}
-            >
-              {label}
-            </Link>
-          ))}
-        </nav>
+          <HeaderNavigation aria-label="EquiRead Navigation">
+            {navLinks.map(({ href, label }) => (
+              <HeaderMenuItem
+                key={href}
+                as={Link}
+                href={href}
+                isCurrentPage={pathname === href}
+              >
+                {label}
+              </HeaderMenuItem>
+            ))}
+          </HeaderNavigation>
 
-        {/* Auth */}
-        <div className="flex items-center gap-3">
-          {isAuthenticated ? (
-            <>
-              <Link
-                href="/settings"
-                className="hidden text-sm text-zinc-500 hover:text-zinc-900 md:block"
+          <HeaderGlobalBar>
+            {isAuthenticated ? (
+              <>
+                <HeaderGlobalAction
+                  aria-label={userEmail ? `Settings (${userEmail})` : "Settings"}
+                  tooltipAlignment="end"
+                  isActive={pathname === "/settings"}
+                  onClick={() => router.push("/settings")}
+                >
+                  <Settings size={20} />
+                </HeaderGlobalAction>
+                <div
+                  className="flex items-center"
+                  style={{ paddingRight: "1rem", paddingLeft: "0.25rem" }}
+                >
+                  <Button
+                    kind="ghost"
+                    size="sm"
+                    renderIcon={Logout}
+                    style={{ color: "#ffffff" }}
+                    onClick={() => {
+                      window.location.href = "/auth/logout";
+                    }}
+                  >
+                    Sign out
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <div
+                className="flex items-center"
+                style={{ paddingRight: "1rem" }}
               >
-                {userEmail ?? "Settings"}
-              </Link>
-              <a
-                href="/auth/logout"
-                className="rounded-md border border-zinc-200 px-3 py-1.5 text-sm text-zinc-700 transition-colors hover:bg-zinc-50"
-              >
-                Sign out
-              </a>
-            </>
-          ) : (
-            <a
-              href="/auth/login"
-              className="rounded-md bg-blue-600 px-4 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
-            >
-              Sign in
-            </a>
-          )}
-        </div>
-      </div>
-    </header>
+                <Button
+                  kind="primary"
+                  size="sm"
+                  renderIcon={Login}
+                  onClick={() => {
+                    window.location.href = "/auth/login";
+                  }}
+                >
+                  Sign in
+                </Button>
+              </div>
+            )}
+          </HeaderGlobalBar>
+
+          <SideNav
+            aria-label="Side navigation"
+            expanded={isSideNavExpanded}
+            isPersistent={false}
+            onOverlayClick={onClickSideNavExpand}
+          >
+            <SideNavItems>
+              {navLinks.map(({ href, label, icon: Icon }) => (
+                <SideNavLink
+                  key={href}
+                  as={Link}
+                  href={href}
+                  renderIcon={Icon}
+                  isActive={pathname === href}
+                  onClick={onClickSideNavExpand}
+                >
+                  {label}
+                </SideNavLink>
+              ))}
+            </SideNavItems>
+          </SideNav>
+        </Header>
+      )}
+    />
   );
 }

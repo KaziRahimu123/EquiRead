@@ -1,26 +1,212 @@
+@import "@carbon/styles/css/styles.min.css";
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --cds-focus: #0f62fe;
+  --cds-background: #f4f4f4;
+  --cds-layer-01: #ffffff;
+  --cds-layer-02: #f4f4f4;
+  --cds-border-subtle-01: #e0e0e0;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+html,
+body {
+  background-color: #f4f4f4 !important;
+  color: #161616 !important;
+  font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  margin: 0 !important;
+  padding: 0 !important;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+/* 1. Signature IBM Carbon Dark UI Shell Header (#161616) */
+.cds--header,
+.cds--header * {
+  --cds-background: #161616;
+  --cds-layer-01: #262626;
+  --cds-layer-hover-01: #353535;
+  --cds-layer-selected-01: #393939;
+  --cds-text-primary: #f4f4f4;
+  --cds-text-secondary: #c6c6c6;
+  --cds-icon-primary: #f4f4f4;
+  --cds-border-subtle-00: #393939;
+  --cds-border-subtle-01: #393939;
+}
+
+.cds--header,
+.cds--header__nav,
+.cds--header__menu-bar,
+.cds--header__menu-bar > li,
+.cds--header__global {
+  background-color: #161616 !important;
+}
+
+.cds--header {
+  border-bottom: 1px solid #393939 !important;
+}
+
+.cds--header__name,
+.cds--header__name:hover {
+  color: #ffffff !important;
+  font-weight: 600 !important;
+}
+
+a.cds--header__menu-item,
+.cds--header__menu-item {
+  background-color: #161616 !important;
+  color: #f4f4f4 !important;
+  font-size: 0.875rem !important;
+}
+
+a.cds--header__menu-item:hover,
+.cds--header__menu-item:hover {
+  background-color: #262626 !important;
+  color: #ffffff !important;
+}
+
+a.cds--header__menu-item[aria-current="page"],
+.cds--header__menu-item--current {
+  background-color: #262626 !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  border-bottom: 3px solid #0f62fe !important;
+}
+
+/* 2. Offset content cleanly below Carbon's 48px (3rem) fixed Header */
+#main-content {
+  padding-top: 3rem !important;
+  min-height: calc(100vh - 3rem);
+  width: 100% !important;
+}
+
+.mx-auto {
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+
+/* 3. Generous Carbon 2x Grid Outer Gutters & Vertical Breathing Room */
+.carbon-page-banner,
+.carbon-page-body,
+.carbon-footer {
+  width: 100% !important;
+  padding-left: 3.5rem !important;
+  padding-right: 3.5rem !important;
+}
+
+.carbon-page-banner {
+  padding-top: 4rem !important;
+  padding-bottom: 4rem !important;
+}
+
+.carbon-page-banner h1 {
+  margin-top: 1.25rem !important;
+  margin-bottom: 1.25rem !important;
+  font-size: 2.75rem !important;
+  line-height: 1.15 !important;
+  font-weight: 300 !important;
+}
+
+.carbon-page-banner p {
+  margin-bottom: 2rem !important;
+  line-height: 1.65 !important;
+}
+
+/* Space between Hero action buttons */
+.carbon-page-banner .flex.flex-wrap {
+  margin-top: 2rem !important;
+  gap: 1rem !important;
+}
+
+.carbon-page-body {
+  padding-top: 3.5rem !important;
+  padding-bottom: 5rem !important;
+}
+
+/* Space above section headers ("What EquiRead Does") */
+.carbon-page-body > div:first-child {
+  margin-bottom: 2rem !important;
+}
+
+.carbon-footer {
+  padding-top: 2rem !important;
+  padding-bottom: 2rem !important;
+}
+
+@media (max-width: 672px) {
+  .carbon-page-banner,
+  .carbon-page-body,
+  .carbon-footer {
+    padding-left: 1.25rem !important;
+    padding-right: 1.25rem !important;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* 4. Airy Carbon Cards & Tiles (separate cards instead of cramped 1px border grid) */
+.grid,
+.grid.gap-px {
+  gap: 1.75rem !important;
+  background-color: transparent !important;
+  border: none !important;
+}
+
+.cds--tile {
+  background-color: #ffffff !important;
+  border: 1px solid #e0e0e0 !important;
+  padding: 2rem !important;
+  min-height: 13rem !important;
+}
+
+.cds--tile h2 {
+  font-size: 1.25rem !important;
+  line-height: 1.4 !important;
+  font-weight: 600 !important;
+  color: #161616 !important;
+  margin-top: 0.5rem !important;
+  margin-bottom: 0.75rem !important;
+}
+
+.cds--tile h3 {
+  font-size: 1.125rem !important;
+  line-height: 1.4 !important;
+  font-weight: 600 !important;
+  color: #161616 !important;
+  margin-top: 1.25rem !important;
+  margin-bottom: 0.75rem !important;
+}
+
+.cds--tile p,
+.cds--tile li {
+  font-size: 0.9375rem !important;
+  line-height: 1.6 !important;
+  color: #525252 !important;
+}
+
+.cds--tile ul {
+  margin-top: 1rem !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0.75rem !important;
+}
+
+.cds--tile form,
+.cds--tile .flex-col {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 1.25rem !important;
+}
+
+.cds--tile--clickable:hover {
+  background-color: #eef4ff !important;
+  border-color: #0f62fe !important;
+}
+
+/* 5. Clean Form Controls & Buttons */
+.cds--text-input,
+.cds--text-area,
+.cds--select-input {
+  background-color: #f4f4f4 !important;
+  margin-top: 0.5rem !important;
+}
+
+.cds--btn {
+  font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
 }

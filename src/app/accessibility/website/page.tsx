@@ -1,74 +1,127 @@
+"use client";
+
+import { useState } from "react";
+import {
+  TextInput,
+  RadioButtonGroup,
+  RadioButton,
+  Button,
+  Tile,
+  InlineNotification,
+} from "@carbon/react";
+import { Search, CheckmarkFilled } from "@carbon/icons-react";
 import { PageShell } from "@/components/page-shell";
 import { Card } from "@/components/card";
 
-export const metadata = { title: "Website Accessibility — EquiRead" };
+const checks = [
+  "Text is easy to read against its background colors",
+  "Everything works with just a keyboard (no mouse needed)",
+  "Screen readers can navigate sections smoothly",
+  "Every image has a helpful text description",
+  "Buttons and form boxes clearly say what they do",
+  "You can always see where your cursor or focus is on the page",
+  "Headings and titles follow a clear, logical order",
+];
 
 export default function WebsiteAccessibilityPage() {
+  const [url, setUrl] = useState("");
+  const [level, setLevel] = useState("standard");
+
   return (
     <PageShell
-      title="Website Accessibility"
-      description="Audit any public URL for WCAG 2.2 compliance and get prioritised, actionable remediation guidance."
-      badge="Audit"
+      title="Check a Website"
+      description="Paste any web address below to see how easy it is for everyone to read, navigate, and use — plus clear steps to fix any issues."
+      badge="Website Check"
       badgeVariant="blue"
     >
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2">
-          <Card title="Start an Audit">
-            <form className="flex flex-col gap-4">
-              <div>
-                <label htmlFor="url" className="mb-1.5 block text-sm font-medium text-zinc-700">
-                  Website URL
-                </label>
-                <input
-                  id="url"
-                  type="url"
-                  placeholder="https://example.com"
-                  className="w-full rounded-lg border border-zinc-200 px-4 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-              </div>
-              <div>
-                <label htmlFor="standard" className="mb-1.5 block text-sm font-medium text-zinc-700">
-                  WCAG Standard
-                </label>
-                <select
-                  id="standard"
-                  className="w-full rounded-lg border border-zinc-200 px-4 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                >
-                  <option value="wcag22aa">WCAG 2.2 Level AA (recommended)</option>
-                  <option value="wcag22aaa">WCAG 2.2 Level AAA</option>
-                  <option value="wcag21aa">WCAG 2.1 Level AA</option>
-                </select>
-              </div>
-              <button
-                type="submit"
-                className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+        <div className="flex flex-col gap-6 lg:col-span-2">
+          <Card title="Test a Webpage">
+            <form
+              className="flex flex-col gap-6"
+              onSubmit={(e) => e.preventDefault()}
+            >
+              <TextInput
+                id="audit-url"
+                type="url"
+                labelText="Website Address (URL)"
+                placeholder="https://example.com"
+                helperText="Paste the link to the page you want us to check."
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                required
+              />
+
+              <RadioButtonGroup
+                legendText="How thorough should the check be?"
+                name="check-level"
+                orientation="vertical"
+                valueSelected={level}
+                onChange={(val) => setLevel(String(val))}
               >
-                Run Audit
-              </button>
+                <RadioButton
+                  id="level-standard"
+                  value="standard"
+                  labelText="Standard Check (Recommended) — Covers everyday usability and legal requirements (WCAG 2.2 AA)"
+                />
+                <RadioButton
+                  id="level-strict"
+                  value="strict"
+                  labelText="Strict Check — Highest level of readability, contrast, and extra support (WCAG 2.2 AAA)"
+                />
+                <RadioButton
+                  id="level-basic"
+                  value="basic"
+                  labelText="Basic Check — Essential checks for older websites (WCAG 2.1 AA)"
+                />
+              </RadioButtonGroup>
+
+              <div>
+                <Button type="submit" kind="primary" size="lg" renderIcon={Search}>
+                  Check Website
+                </Button>
+              </div>
             </form>
           </Card>
 
-          <div className="mt-4 rounded-xl border border-zinc-200 bg-white p-6">
-            <p className="text-sm text-zinc-400">
-              Audit results will appear here. Run an audit above to get started.
-            </p>
-          </div>
+          <Tile className="border border-[#e0e0e0] bg-[#ffffff]">
+            <h2 className="text-base font-semibold text-[#161616]">
+              Your Results
+            </h2>
+            <div className="mt-3">
+              <InlineNotification
+                kind="info"
+                title="Ready when you are:"
+                subtitle="Paste a website link above and click Check Website to see what works well and what needs fixing."
+                lowContrast
+                hideCloseButton
+              />
+            </div>
+          </Tile>
         </div>
 
-        <aside className="flex flex-col gap-4">
-          <Card title="What We Check">
-            <ul className="mt-1 space-y-2 text-sm text-zinc-500">
-              <li>✓ Colour contrast ratios</li>
-              <li>✓ Keyboard navigability</li>
-              <li>✓ ARIA landmark usage</li>
-              <li>✓ Image alt text</li>
-              <li>✓ Form labels</li>
-              <li>✓ Focus indicators</li>
-              <li>✓ Heading hierarchy</li>
+        <aside className="flex flex-col gap-6">
+          <Card title="What We Look For">
+            <ul className="mt-2 flex flex-col gap-2.5">
+              {checks.map((item) => (
+                <li
+                  key={item}
+                  className="flex items-start gap-2 text-sm text-[#525252]"
+                >
+                  <CheckmarkFilled
+                    size={16}
+                    className="mt-0.5 shrink-0 text-[#0f62fe]"
+                  />
+                  <span>{item}</span>
+                </li>
+              ))}
             </ul>
           </Card>
-          <Card title="Recent Scans">
-            <p className="text-sm text-zinc-400">Your recent scans will appear here.</p>
+
+          <Card title="Past Checks">
+            <p className="text-sm text-[#525252]">
+              Websites you check will show up here so you can revisit them anytime.
+            </p>
           </Card>
         </aside>
       </div>
