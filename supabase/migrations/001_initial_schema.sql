@@ -1,8 +1,7 @@
 -- EquiRead — Initial Database Schema
--- Run this in the Supabase SQL editor or via supabase db push.
+-- Run via: supabase db push
 
 -- ── Extensions ────────────────────────────────────────────────────────────────
-create extension if not exists "uuid-ossp";
 create extension if not exists "vector";
 
 -- ── Enums ─────────────────────────────────────────────────────────────────────
@@ -10,7 +9,7 @@ create type user_role as enum ('individual', 'administrator');
 
 -- ── Profiles ──────────────────────────────────────────────────────────────────
 create table if not exists profiles (
-  id          uuid primary key default uuid_generate_v4(),
+  id          uuid primary key default gen_random_uuid(),
   auth0_sub   text unique not null,
   email       text,
   full_name   text,
@@ -21,7 +20,7 @@ create table if not exists profiles (
 
 -- ── Accessibility Audits ───────────────────────────────────────────────────────
 create table if not exists accessibility_audits (
-  id          uuid primary key default uuid_generate_v4(),
+  id          uuid primary key default gen_random_uuid(),
   created_by  uuid not null references profiles(id) on delete cascade,
   target_url  text,
   audit_type  text not null,            -- 'website' | 'document' | 'image'
@@ -32,7 +31,7 @@ create table if not exists accessibility_audits (
 
 -- ── Documents ─────────────────────────────────────────────────────────────────
 create table if not exists documents (
-  id            uuid primary key default uuid_generate_v4(),
+  id            uuid primary key default gen_random_uuid(),
   created_by    uuid not null references profiles(id) on delete cascade,
   file_name     text not null,
   storage_path  text not null,          -- path inside 'documents' storage bucket
@@ -43,7 +42,7 @@ create table if not exists documents (
 
 -- ── Embeddings (pgvector) ──────────────────────────────────────────────────────
 create table if not exists embeddings (
-  id           uuid primary key default uuid_generate_v4(),
+  id           uuid primary key default gen_random_uuid(),
   document_id  uuid not null references documents(id) on delete cascade,
   content      text not null,
   embedding    vector(1536),
@@ -61,7 +60,7 @@ alter table accessibility_audits enable row level security;
 alter table documents            enable row level security;
 alter table embeddings           enable row level security;
 
--- profiles: users can read/update their own row; admins can read all
+-- profiles: users can read/update their own row
 create policy "profiles_own_read"
   on profiles for select
   using (auth.uid()::text = auth0_sub);
@@ -70,7 +69,7 @@ create policy "profiles_own_update"
   on profiles for update
   using (auth.uid()::text = auth0_sub);
 
--- accessibility_audits: owners see their own; admins see all; public sees non-private
+-- accessibility_audits: owners see all their own; public sees non-private
 create policy "audits_owner_all"
   on accessibility_audits for all
   using (
@@ -81,14 +80,14 @@ create policy "audits_public_read"
   on accessibility_audits for select
   using (is_private = false);
 
--- documents: owners see their own; admins see all
+-- documents: owners see their own
 create policy "documents_owner_all"
   on documents for all
   using (
     created_by = (select id from profiles where auth0_sub = auth.uid()::text)
   );
 
--- embeddings: inherit from documents ownership
+-- embeddings: inherit from document ownership
 create policy "embeddings_via_document"
   on embeddings for select
   using (
@@ -124,10 +123,10 @@ as $$
 $$;
 
 -- ── Storage Buckets ───────────────────────────────────────────────────────────
--- Create these in the Supabase Storage dashboard or via supabase CLI:
---   supabase storage create documents --public false
---   supabase storage create images    --public false
---
--- Storage bucket policies (run in SQL editor after bucket creation):
--- insert into storage.buckets (id, name, public) values ('documents', 'documents', false);
--- insert into storage.buckets (id, name, public) values ('images', 'images', false);
+insert into storage.buckets (id, name, public)
+  values ('documents', 'documents', false)
+  on conflict (id) do nothing;
+
+insert into storage.buckets (id, name, public)
+  values ('images', 'images', false)
+  on conflict (id) do nothing;
