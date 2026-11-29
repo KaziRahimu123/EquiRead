@@ -184,7 +184,13 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
                 kind="tertiary"
                 size="lg"
                 renderIcon={ArrowRight}
-                onClick={() => router.push("/reader")}
+                onClick={() => {
+                  if (isAuthenticated) {
+                    router.push("/reader");
+                  } else {
+                    window.location.href = `/auth/login?returnTo=${encodeURIComponent("/reader")}`;
+                  }
+                }}
               >
                 Try Easy-Read Mode
               </Button>
@@ -231,7 +237,11 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
                 href={t.href}
                 onClick={(e) => {
                   e.preventDefault();
-                  router.push(t.href);
+                  if (isAuthenticated) {
+                    router.push(t.href);
+                  } else {
+                    window.location.href = `/auth/login?returnTo=${encodeURIComponent(t.href)}`;
+                  }
                 }}
                 className="flex h-full flex-col justify-between bg-[#ffffff] transition-colors hover:bg-[#eef4ff]"
                 style={{ padding: "2rem", minHeight: "17rem" }}

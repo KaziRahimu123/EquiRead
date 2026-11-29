@@ -57,12 +57,14 @@ export function Nav({ userRole, userEmail, isAuthenticated }: NavProps) {
       render={({ isSideNavExpanded, onClickSideNavExpand }) => (
         <Header aria-label="EquiRead Platform">
           <SkipToContent />
-          <HeaderMenuButton
-            aria-label={isSideNavExpanded ? "Close menu" : "Open menu"}
-            onClick={onClickSideNavExpand}
-            isActive={isSideNavExpanded}
-            aria-expanded={isSideNavExpanded}
-          />
+          {isAuthenticated && (
+            <HeaderMenuButton
+              aria-label={isSideNavExpanded ? "Close menu" : "Open menu"}
+              onClick={onClickSideNavExpand}
+              isActive={isSideNavExpanded}
+              aria-expanded={isSideNavExpanded}
+            />
+          )}
           <HeaderName as={Link} href="/" prefix="">
             <span className="inline-flex items-center gap-2.5">
               <EquiReadLogo size={24} />
@@ -75,18 +77,20 @@ export function Nav({ userRole, userEmail, isAuthenticated }: NavProps) {
             )}
           </HeaderName>
 
-          <HeaderNavigation aria-label="EquiRead Navigation">
-            {navLinks.map(({ href, label }) => (
-              <HeaderMenuItem
-                key={href}
-                as={Link}
-                href={href}
-                isCurrentPage={pathname === href}
-              >
-                {label}
-              </HeaderMenuItem>
-            ))}
-          </HeaderNavigation>
+          {isAuthenticated && (
+            <HeaderNavigation aria-label="EquiRead Navigation">
+              {navLinks.map(({ href, label }) => (
+                <HeaderMenuItem
+                  key={href}
+                  as={Link}
+                  href={href}
+                  isCurrentPage={pathname === href}
+                >
+                  {label}
+                </HeaderMenuItem>
+              ))}
+            </HeaderNavigation>
+          )}
 
           <HeaderGlobalBar>
             {isAuthenticated ? (
@@ -135,27 +139,29 @@ export function Nav({ userRole, userEmail, isAuthenticated }: NavProps) {
             )}
           </HeaderGlobalBar>
 
-          <SideNav
-            aria-label="Side navigation"
-            expanded={isSideNavExpanded}
-            isPersistent={false}
-            onOverlayClick={onClickSideNavExpand}
-          >
-            <SideNavItems>
-              {navLinks.map(({ href, label, icon: Icon }) => (
-                <SideNavLink
-                  key={href}
-                  as={Link}
-                  href={href}
-                  renderIcon={Icon}
-                  isActive={pathname === href}
-                  onClick={onClickSideNavExpand}
-                >
-                  {label}
-                </SideNavLink>
-              ))}
-            </SideNavItems>
-          </SideNav>
+          {isAuthenticated && (
+            <SideNav
+              aria-label="Side navigation"
+              expanded={isSideNavExpanded}
+              isPersistent={false}
+              onOverlayClick={onClickSideNavExpand}
+            >
+              <SideNavItems>
+                {navLinks.map(({ href, label, icon: Icon }) => (
+                  <SideNavLink
+                    key={href}
+                    as={Link}
+                    href={href}
+                    renderIcon={Icon}
+                    isActive={pathname === href}
+                    onClick={onClickSideNavExpand}
+                  >
+                    {label}
+                  </SideNavLink>
+                ))}
+              </SideNavItems>
+            </SideNav>
+          )}
         </Header>
       )}
     />

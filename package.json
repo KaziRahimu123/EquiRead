@@ -6,26 +6,46 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "ingest:knowledge": "npx tsx scripts/ingest-knowledge.ts"
   },
   "dependencies": {
     "@auth0/nextjs-auth0": "^4.33.0",
+    "@axe-core/playwright": "^4.14.1",
+    "@browserbasehq/sdk": "^2.29.0",
     "@carbon/icons-react": "^11.92.0",
     "@carbon/react": "^1.121.0",
+    "@mozilla/readability": "^0.6.0",
     "@supabase/supabase-js": "^2.119.2",
+    "axe-core": "^4.14.1",
+    "cheerio": "^1.2.0",
+    "docx": "^9.16.2",
+    "isomorphic-dompurify": "^4.9.0",
+    "jsdom": "^31.0.1",
+    "jszip": "^3.10.2",
+    "lucide-react": "^1.83.0",
+    "mammoth": "^1.13.0",
     "next": "16.4.6",
+    "openai": "^7.65.0",
+    "pdf-lib": "^1.17.1",
+    "pdf-parse": "^2.4.5",
+    "pdf2json": "^4.1.1",
+    "playwright": "^1.65.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "sass": "^1.108.2"
+    "sass": "^1.108.2",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
+    "@types/pdf-parse": "^1.1.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
     "tailwindcss": "4.3.3",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }
