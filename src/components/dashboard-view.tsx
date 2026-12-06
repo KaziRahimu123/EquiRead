@@ -41,6 +41,9 @@ interface StoredFindingsBlob {
   sourceFileName?: string;
   outputFormat?: string;
   editableHtml?: string;
+  title?: string;
+  imageType?: string;
+  verified?: boolean;
 }
 
 function parseFindingsBlob(findings: AuditRow["findings"]): StoredFindingsBlob {
@@ -107,12 +110,20 @@ export function DashboardView({
   const isAdmin = role === "administrator";
 
   const websiteAudits = useMemo(
-    () => recentAudits.filter((a) => a.audit_type !== "document"),
+    () =>
+      recentAudits.filter(
+        (a) => a.audit_type !== "document" && a.audit_type !== "image"
+      ),
     [recentAudits]
   );
 
   const documentAudits = useMemo(
     () => recentAudits.filter((a) => a.audit_type === "document"),
+    [recentAudits]
+  );
+
+  const imageAudits = useMemo(
+    () => recentAudits.filter((a) => a.audit_type === "image"),
     [recentAudits]
   );
 
@@ -449,20 +460,84 @@ export function DashboardView({
 
           <Card
             title="Images & Alt Text"
-            description="Images analyzed for descriptive alternative text generation."
+            description="Images analyzed for descriptive alternative text, OCR, and supplementary visuals."
           >
-            <div className="flex items-center justify-between gap-4">
-              <p className="flex items-center gap-2 text-sm text-[#525252]">
-                <ImageIcon size={16} className="text-[#0f62fe]" />
-                No images processed yet.
-              </p>
-              <Link
-                href="/accessibility/image"
-                className="text-xs font-medium text-[#0f62fe] hover:underline"
-              >
-                Generate alt text →
-              </Link>
-            </div>
+            {imageAudits.length === 0 ? (
+              <div className="flex items-center justify-between gap-4">
+                <p className="flex items-center gap-2 text-sm text-[#525252]">
+                  <ImageIcon size={16} className="text-[#0f62fe]" />
+                  No images processed yet.
+                </p>
+                <Link
+                  href="/accessibility/image"
+                  className="text-xs font-medium text-[#0f62fe] hover:underline"
+                >
+                  Generate alt text →
+                </Link>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-[#525252]">
+                    {imageAudits.length} processed image
+                    {imageAudits.length !== 1 ? "s" : ""}
+                  </span>
+                  <Link
+                    href="/accessibility/image"
+                    className="text-xs font-medium text-[#0f62fe] hover:underline"
+                  >
+                    + New Image
+                  </Link>
+                </div>
+                <div className="max-h-[320px] overflow-y-auto flex flex-col divide-y divide-[#e0e0e0] border border-[#e0e0e0] bg-[#f4f4f4]">
+                  {imageAudits.map((img) => {
+                    const blob = parseFindingsBlob(img.findings);
+                    const imgTitle =
+                      blob.title || img.target_url || "Processed Image";
+                    const imgType = String(blob.imageType ?? "image").toUpperCase();
+                    const isVerified = Boolean(blob.verified);
+
+                    return (
+                      <div
+                        key={img.id}
+                        className="flex items-center justify-between gap-3 bg-[#ffffff] px-3 py-2.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <Link
+                            href={`/accessibility/image?auditId=${img.id}`}
+                            className="block truncate text-sm font-medium text-[#0f62fe] hover:underline"
+                          >
+                            {imgTitle}
+                          </Link>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[#6f6f6f]">
+                            <Tag type="blue" size="sm">
+                              {imgType}
+                            </Tag>
+                            {isVerified && (
+                              <Tag type="green" size="sm">
+                                Verified
+                              </Tag>
+                            )}
+                            <span>
+                              {mounted
+                                ? `${formatExactDateTime(img.created_at)} (${relativeTime(img.created_at)})`
+                                : img.created_at.slice(0, 10)}
+                            </span>
+                          </div>
+                        </div>
+                        <Link
+                          href={`/accessibility/image?auditId=${img.id}`}
+                          className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#0f62fe] hover:underline"
+                        >
+                          Open
+                          <Launch size={14} />
+                        </Link>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </Card>
         </div>
 

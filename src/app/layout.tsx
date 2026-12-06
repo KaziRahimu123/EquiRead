@@ -43,11 +43,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           {children}
         </div>
         <footer className="carbon-footer border-t border-[#e0e0e0] bg-[#ffffff] text-xs text-[#525252]">
-          <div className="mx-auto flex max-w-[1584px] flex-col items-center justify-between gap-2 sm:flex-row">
-            <span>
-              © {new Date().getFullYear()} EquiRead — Built with IBM Carbon Design System
-            </span>
-            <span>WCAG 2.2 AA · PDF/UA · WAI-ARIA Compliant</span>
+          <div className="mx-auto flex max-w-[1584px] items-center justify-center">
+            <span>Made with IBM Bob</span>
           </div>
         </footer>
       </body>

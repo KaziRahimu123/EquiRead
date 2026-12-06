@@ -2,7 +2,7 @@
  * Hybrid AI Router
  *
  * Primary:  ibm/granite-4-h-small via watsonx.ai REST (temperature 0)
- * Fallback: gpt-6.1-terra via OpenAI SDK (reasoning_effort: "medium")
+ * Fallback: gpt-6-luna via OpenAI SDK (reasoning_effort: "low")
  *
  * Fallback triggers:
  *  - Input tokens > WATSONX_MAX_INPUT_TOKENS (3500)
@@ -16,8 +16,69 @@
  *  - WATSONX_TRUNCATION_ENABLED=false → never truncate user content
  */
 
+import https from "node:https";
 import OpenAI from "openai";
 import { createAdminClient } from "@/lib/supabase/server";
+
+const noKeepAliveAgent = new https.Agent({ keepAlive: false });
+
+/**
+ * Custom fetch backed by node:https (keepAlive: false) to bypass Node undici's
+ * HTTP/2 session pooling, which can throw "The session has been destroyed" in Next.js dev.
+ */
+export async function openAiSafeFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  const req = new Request(input, init);
+  const bodyBuf = req.body ? Buffer.from(await req.arrayBuffer()) : undefined;
+  const headers: Record<string, string> = {};
+  req.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  if (bodyBuf && !headers["content-length"]) {
+    headers["content-length"] = String(bodyBuf.byteLength);
+  }
+
+  return new Promise<Response>((resolve, reject) => {
+    const nodeReq = https.request(
+      req.url,
+      {
+        method: req.method,
+        headers,
+        agent: noKeepAliveAgent,
+        signal: init?.signal ?? undefined,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const resHeaders = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (typeof v === "string") {
+              resHeaders.set(k, v);
+            } else if (Array.isArray(v)) {
+              for (const item of v) resHeaders.append(k, item);
+            }
+          }
+          resolve(
+            new Response(Buffer.concat(chunks), {
+              status: res.statusCode ?? 200,
+              statusText: res.statusMessage ?? "",
+              headers: resHeaders,
+            })
+          );
+        });
+      }
+    );
+
+    nodeReq.on("error", reject);
+    if (bodyBuf) {
+      nodeReq.write(bodyBuf);
+    }
+    nodeReq.end();
+  });
+}
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -33,8 +94,8 @@ const WATSONX_MAX_NEW_TOKENS = Number(process.env.WATSONX_MAX_TOKENS ?? "1500");
 const WATSONX_MONTHLY_TOKEN_LIMIT = Number(process.env.WATSONX_MONTHLY_TOKEN_LIMIT ?? "300000");
 const WATSONX_FALLBACK_ENABLED = process.env.WATSONX_FALLBACK_ENABLED !== "false";
 
-const OPENAI_MODEL = process.env.OPENAI_MODEL ?? "gpt-6.1-terra";
-const OPENAI_REASONING_EFFORT = (process.env.OPENAI_REASONING_EFFORT ?? "medium") as
+const OPENAI_MODEL = process.env.OPENAI_MODEL ?? "gpt-6-luna";
+const OPENAI_REASONING_EFFORT = (process.env.OPENAI_REASONING_EFFORT ?? "low") as
   | "low"
   | "medium"
   | "high";
@@ -82,6 +143,7 @@ async function getIamToken(): Promise<string> {
       grant_type: "urn:ibm:params:oauth:grant-type:apikey",
       apikey: WATSONX_API_KEY,
     }),
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!res.ok) {
@@ -95,6 +157,61 @@ async function getIamToken(): Promise<string> {
 }
 
 // ── Rough token estimator (4 chars ≈ 1 token) ────────────────────────────────
+function extractTextFromContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object") {
+          const p = part as { type?: string; text?: string };
+          if (typeof p.text === "string") return p.text;
+          if (p.type === "input_image" || p.type === "image_url") {
+            return "[image]";
+          }
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
+function hasImageContent(messages: ChatMessage[]): boolean {
+  return messages.some((m) => {
+    if (!Array.isArray(m.content)) return false;
+    return m.content.some((part) => {
+      if (!part || typeof part !== "object") return false;
+      const t = (part as { type?: string }).type;
+      return t === "input_image" || t === "image_url";
+    });
+  });
+}
+
+function normalizeOpenAiContent(content: unknown): unknown {
+  if (!Array.isArray(content)) return content;
+  return content.map((part) => {
+    if (!part || typeof part !== "object") return part;
+    const p = part as {
+      type?: string;
+      text?: string;
+      image_url?: string | { url?: string };
+    };
+    if (p.type === "text" && typeof p.text === "string") {
+      return { type: "input_text", text: p.text };
+    }
+    if (p.type === "image_url") {
+      const url =
+        typeof p.image_url === "string"
+          ? p.image_url
+          : p.image_url?.url ?? "";
+      return { type: "input_image", image_url: url };
+    }
+    return part;
+  });
+}
+
 function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
@@ -111,6 +228,12 @@ export interface RouterOptions {
   auditId?: string;
   /** Force the OpenAI path even if watsonx limits are not exceeded */
   forceOpenAI?: boolean;
+  /** Optional per-request timeout in milliseconds */
+  timeoutMs?: number;
+  /** Optional OpenAI model override */
+  model?: string;
+  /** Optional OpenAI reasoning effort override */
+  reasoningEffort?: "low" | "medium" | "high";
 }
 
 export interface RouterResult {
@@ -129,7 +252,7 @@ export async function routeChat(
   messages: ChatMessage[],
   opts: RouterOptions
 ): Promise<RouterResult> {
-  const fullText = messages.map((m) => m.content).join("\n");
+  const fullText = messages.map((m) => extractTextFromContent(m.content)).join("\n");
   const estimatedInput = estimateTokens(fullText);
   const estimatedTotal = estimatedInput + WATSONX_MAX_NEW_TOKENS;
   const monthlyUsed = await getMonthlyWatsonxTokens();
@@ -138,6 +261,8 @@ export async function routeChat(
 
   if (opts.forceOpenAI) {
     fallbackReason = "caller requested OpenAI";
+  } else if (hasImageContent(messages)) {
+    fallbackReason = "multimodal image input requires OpenAI";
   } else if (estimatedInput > WATSONX_MAX_INPUT_TOKENS) {
     fallbackReason = `input tokens ~${estimatedInput} exceeds watsonx limit ${WATSONX_MAX_INPUT_TOKENS}`;
   } else if (estimatedTotal > WATSONX_MAX_TOTAL_TOKENS) {
@@ -190,7 +315,7 @@ async function callWatsonx(
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
   });
 
   if (!res.ok) {
@@ -236,16 +361,48 @@ async function callOpenAI(
   opts: RouterOptions,
   fallbackReason: string
 ): Promise<RouterResult> {
-  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  const client = new OpenAI({
+    apiKey: process.env.OPENAI_API_KEY,
+    timeout: opts.timeoutMs ?? 45_000,
+    maxRetries: 1,
+    fetch: openAiSafeFetch,
+  });
 
-  const response = await client.responses.create({
-    model: OPENAI_MODEL,
-    reasoning: { effort: OPENAI_REASONING_EFFORT },
+  const selectedModel = opts.model ?? OPENAI_MODEL;
+  const payload: {
+    model: string;
+    reasoning?: { effort: "low" | "medium" | "high" };
+    input: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+  } = {
+    model: selectedModel,
+    reasoning: {
+      effort: opts.reasoningEffort ?? OPENAI_REASONING_EFFORT,
+    },
     input: messages.map((m) => ({
       role: m.role,
-      content: m.content,
+      content: normalizeOpenAiContent(m.content) as string,
     })),
-  });
+  };
+
+  let response;
+  try {
+    response = await client.responses.create(payload);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : "";
+    if (msg.includes("reasoning") && payload.reasoning) {
+      delete payload.reasoning;
+      response = await client.responses.create(payload);
+    } else if (
+      msg.includes("connection") ||
+      msg.includes("econnreset") ||
+      msg.includes("timeout")
+    ) {
+      await new Promise((r) => setTimeout(r, 800));
+      response = await client.responses.create(payload);
+    } else {
+      throw err;
+    }
+  }
 
   const content =
     response.output
@@ -261,7 +418,7 @@ async function callOpenAI(
 
   await logTokenUsage({
     provider: "openai",
-    modelId: OPENAI_MODEL,
+    modelId: selectedModel,
     inputTokens,
     outputTokens,
     totalTokens,
@@ -273,7 +430,7 @@ async function callOpenAI(
   return {
     content,
     provider: "openai",
-    modelId: OPENAI_MODEL,
+    modelId: selectedModel,
     inputTokens,
     outputTokens,
     totalTokens,

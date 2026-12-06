@@ -27,7 +27,7 @@ const tools = [
   {
     title: "Make Documents Accessible",
     description:
-      "Upload PDFs, Word files, or slide decks to generate clean, well-structured copies that screen readers read smoothly.",
+      "Upload PDF, Word (.docx), or HTML files to generate clean, well-structured copies that screen readers read smoothly.",
     href: "/accessibility/document",
     icon: Document,
     tag: "Documents",
@@ -64,19 +64,19 @@ const steps = [
   {
     num: "3",
     title: "Get ready-to-use results",
-    body: "Download accessible PDFs or Word files, copy ready-made image descriptions, or listen out loud.",
+    body: "Download accessible PDF, Word, or HTML files, copy ready-made image descriptions, or listen out loud.",
   },
   {
     num: "4",
-    title: "Share with everyone",
-    body: "Publish websites, class handouts, and reports that anyone can read, hear, and navigate effortlessly.",
+    title: "Share barrier-free content",
+    body: "Publish websites, class handouts, and reports that any reader can navigate, hear, and understand.",
   },
 ];
 
 const audiences = [
   {
     title: "Educators & Students",
-    body: "Turn lecture slides, syllabi, and study readings into clear, screen-reader-friendly handouts and audio.",
+    body: "Turn syllabi, PDF handouts, Word documents, and study readings into clear, screen-reader-friendly files and audio.",
     icon: Education,
   },
   {
@@ -98,7 +98,7 @@ const audiences = [
 
 const checklist = [
   "Check any public website link in seconds",
-  "Turn PDFs, Word docs, and slides into accessible files",
+  "Turn PDF, Word (.docx), and HTML files into accessible documents",
   "Generate clear descriptions for photos, charts, and diagrams",
   "Create easy-to-read, high-contrast visuals from text",
   "Read any text with OpenDyslexic font and custom spacing",
@@ -115,7 +115,7 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
       {/* 1. Centered Hero Section (EduTubers style) */}
       <section
         className="carbon-page-banner border-b border-[#e0e0e0] bg-[#ffffff] text-center"
-        style={{ paddingTop: "5.5rem", paddingBottom: "5.5rem" }}
+        style={{ paddingTop: "3.5rem", paddingBottom: "3.5rem" }}
       >
         <div className="mx-auto max-w-[1584px]">
           <div className="mx-auto" style={{ maxWidth: "52rem" }}>
@@ -137,9 +137,9 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
                 marginBottom: "1.5rem",
               }}
             >
-              Your content.
+              Digital accessibility,
               <br />
-              <span className="text-[#0f62fe]">Accessible to everyone.</span>
+              <span className="text-[#0f62fe]">made effortless.</span>
             </h1>
 
             <p
@@ -150,9 +150,9 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
                 marginBottom: "2.5rem",
               }}
             >
-              Paste a website link, upload a PDF or slide deck, or drop an
-              image — EquiRead fixes readability barriers, writes clear image
-              descriptions, and turns text into easy-to-read audio in seconds.
+              Paste a website link, upload a PDF, Word, or HTML document, or drop
+              an image — EquiRead spots readability barriers, generates clear
+              image descriptions, and reads text aloud in seconds.
             </p>
 
             <div
@@ -207,11 +207,11 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
       {/* 2. 4 Tools Section */}
       <section
         className="carbon-page-body mx-auto w-full max-w-[1584px]"
-        style={{ paddingTop: "5rem", paddingBottom: "4rem" }}
+        style={{ paddingTop: "3rem", paddingBottom: "3rem" }}
       >
         <div
           className="text-center"
-          style={{ maxWidth: "44rem", margin: "0 auto 3rem auto" }}
+          style={{ maxWidth: "44rem", margin: "0 auto 2rem auto" }}
         >
           <h2
             className="font-semibold text-[#161616]"
@@ -227,7 +227,7 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
 
         <div
           className="grid sm:grid-cols-2 lg:grid-cols-4"
-          style={{ gap: "1.75rem" }}
+          style={{ gap: "1.25rem" }}
         >
           {tools.map((t) => {
             const Icon = t.icon;
@@ -244,7 +244,7 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
                   }
                 }}
                 className="flex h-full flex-col justify-between bg-[#ffffff] transition-colors hover:bg-[#eef4ff]"
-                style={{ padding: "2rem", minHeight: "17rem" }}
+                style={{ padding: "1.5rem", minHeight: "14rem" }}
               >
                 <div>
                   <div
@@ -290,12 +290,12 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
       {/* 3. How It Works (Numbered 1-2-3-4 Flow) */}
       <section
         className="carbon-page-banner border-y border-[#e0e0e0] bg-[#ffffff]"
-        style={{ paddingTop: "5rem", paddingBottom: "5rem" }}
+        style={{ paddingTop: "3rem", paddingBottom: "3rem" }}
       >
         <div className="mx-auto max-w-[1584px]">
           <div
             className="text-center"
-            style={{ marginBottom: "3.5rem" }}
+            style={{ marginBottom: "2.25rem" }}
           >
             <h2
               className="font-semibold text-[#161616]"
@@ -350,17 +350,17 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
       {/* 4. Built For Section */}
       <section
         className="carbon-page-body mx-auto w-full max-w-[1584px]"
-        style={{ paddingTop: "5rem", paddingBottom: "4rem" }}
+        style={{ paddingTop: "3rem", paddingBottom: "3rem" }}
       >
         <div
           className="text-center"
-          style={{ maxWidth: "44rem", margin: "0 auto 3rem auto" }}
+          style={{ maxWidth: "44rem", margin: "0 auto 2rem auto" }}
         >
           <h2
             className="font-semibold text-[#161616]"
             style={{ fontSize: "2rem", marginBottom: "0.75rem" }}
           >
-            Built for everyone who shares information
+            Built for people who share information
           </h2>
           <p className="text-base text-[#525252]">
             Whether you teach a class, run a website, or publish documents —
@@ -370,7 +370,7 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
 
         <div
           className="grid sm:grid-cols-2 lg:grid-cols-4"
-          style={{ gap: "1.75rem" }}
+          style={{ gap: "1.25rem" }}
         >
           {audiences.map((a) => {
             const Icon = a.icon;
@@ -411,12 +411,12 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
       {/* 5. Everything You Need Checklist */}
       <section
         className="carbon-page-banner border-t border-[#e0e0e0] bg-[#ffffff]"
-        style={{ paddingTop: "5rem", paddingBottom: "5rem" }}
+        style={{ paddingTop: "3rem", paddingBottom: "3rem" }}
       >
         <div className="mx-auto max-w-[1584px]">
           <div
             className="text-center"
-            style={{ marginBottom: "3rem" }}
+            style={{ marginBottom: "2rem" }}
           >
             <h2
               className="font-semibold text-[#161616]"
@@ -443,65 +443,6 @@ export function HomeView({ isAuthenticated }: { isAuthenticated: boolean }) {
                 <span>{item}</span>
               </div>
             ))}
-          </div>
-        </div>
-      </section>
-
-      {/* 6. Full-Width IBM Blue Bottom CTA Banner */}
-      <section
-        className="carbon-page-banner bg-[#0f62fe] text-center text-[#ffffff]"
-        style={{ paddingTop: "5rem", paddingBottom: "5rem" }}
-      >
-        <div className="mx-auto max-w-[1584px]">
-          <div className="mx-auto" style={{ maxWidth: "44rem" }}>
-            <h2
-              className="font-semibold text-[#ffffff]"
-              style={{
-                fontSize: "2.25rem",
-                lineHeight: 1.2,
-                marginBottom: "1rem",
-              }}
-            >
-              Make your content accessible to everyone
-            </h2>
-            <p
-              className="text-base text-[#d0e2ff]"
-              style={{ lineHeight: 1.6, marginBottom: "2.25rem" }}
-            >
-              Check a website, fix a PDF, or create helpful image descriptions
-              in under 60 seconds.
-            </p>
-            <div className="flex justify-center">
-              {isAuthenticated ? (
-                <Button
-                  kind="secondary"
-                  size="lg"
-                  renderIcon={ArrowRight}
-                  style={{
-                    backgroundColor: "#ffffff",
-                    color: "#0f62fe",
-                  }}
-                  onClick={() => router.push("/dashboard")}
-                >
-                  Go to Dashboard
-                </Button>
-              ) : (
-                <Button
-                  kind="secondary"
-                  size="lg"
-                  renderIcon={Flash}
-                  style={{
-                    backgroundColor: "#ffffff",
-                    color: "#0f62fe",
-                  }}
-                  onClick={() => {
-                    window.location.href = "/auth/login";
-                  }}
-                >
-                  Get Started Free
-                </Button>
-              )}
-            </div>
           </div>
         </div>
       </section>

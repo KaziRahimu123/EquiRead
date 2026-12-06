@@ -33,6 +33,8 @@ import {
   Search,
   X,
   SeparatorHorizontal,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 
 interface WordLikeDocumentEditorProps {
@@ -40,6 +42,8 @@ interface WordLikeDocumentEditorProps {
   onChange: (updatedHtml: string) => void;
   verified: boolean;
   onToggleVerified: (nextVerified: boolean) => void;
+  pageMargin?: "narrow" | "normal" | "wide";
+  pageOrientation?: "portrait" | "landscape";
 }
 
 interface OutlineItem {
@@ -91,7 +95,7 @@ function estimateElementHeight(el: Element): number {
     const rows = el.querySelectorAll("tr").length;
     return Math.max(64, rows * 34 + 28);
   }
-  if (tag === "figure") return 200;
+  if (tag === "figure") return 440;
   if (tag === "h1") return 54;
   if (tag === "h2" || tag === "h3") return 40;
   if (tag === "ul" || tag === "ol") {
@@ -145,7 +149,118 @@ function splitTableForBudget(
   return chunks;
 }
 
+/**
+ * Splits a tall <ul> or <ol> list item-by-item across pages so the list fills
+ * the remaining space on the current page instead of jumping as a whole block.
+ */
+function splitListForBudget(
+  listEl: HTMLElement,
+  remainingBudget: number,
+  fullPageBudget: number
+): string[] {
+  const tag = listEl.tagName.toLowerCase() === "ol" ? "ol" : "ul";
+  const items = Array.from(listEl.children).filter(
+    (c) => c.tagName.toLowerCase() === "li"
+  );
+  if (items.length <= 1) return [listEl.outerHTML];
+
+  const chunks: string[] = [];
+  let currentItems: string[] = [];
+  let budget = remainingBudget;
+  let weight = 14;
+  let startIndex = 1;
+  let chunkStart = 1;
+
+  for (const li of items) {
+    const liH = Math.max(24, Math.ceil((li.textContent || "").length / 78) * 20 + 6);
+    if (currentItems.length > 0 && weight + liH > budget) {
+      const startAttr = tag === "ol" && chunkStart > 1 ? ` start="${chunkStart}"` : "";
+      chunks.push(`<${tag}${startAttr}>${currentItems.join("")}</${tag}>`);
+      currentItems = [];
+      budget = fullPageBudget;
+      weight = 14;
+      chunkStart = startIndex;
+    }
+    currentItems.push(li.outerHTML);
+    weight += liH;
+    startIndex++;
+  }
+
+  if (currentItems.length > 0) {
+    const startAttr = tag === "ol" && chunkStart > 1 ? ` start="${chunkStart}"` : "";
+    chunks.push(`<${tag}${startAttr}>${currentItems.join("")}</${tag}>`);
+  }
+
+  return chunks;
+}
+
+/**
+ * Splits a long paragraph at sentence/word boundaries when it exceeds remaining page space.
+ */
+function splitParagraphForBudget(
+  pEl: HTMLElement,
+  remainingBudget: number,
+  fullPageBudget: number
+): string[] {
+  const text = (pEl.textContent || "").trim();
+  if (text.length < 220 || pEl.querySelector("img, figure, table, a, strong, em, b, i")) {
+    return [pEl.outerHTML];
+  }
+  const words = text.split(/\s+/);
+  if (words.length < 20) return [pEl.outerHTML];
+
+  const chunks: string[] = [];
+  let currentWords: string[] = [];
+  let budget = remainingBudget;
+
+  const estimateWordsHeight = (wCount: number, charLen: number) =>
+    Math.max(26, Math.ceil(charLen / 84) * 22 + 14);
+
+  let currentChars = 0;
+  for (const word of words) {
+    const nextChars = currentChars + word.length + 1;
+    if (
+      currentWords.length > 6 &&
+      estimateWordsHeight(currentWords.length, nextChars) > budget
+    ) {
+      chunks.push(`<p>${currentWords.join(" ")}</p>`);
+      currentWords = [];
+      currentChars = 0;
+      budget = fullPageBudget;
+    }
+    currentWords.push(word);
+    currentChars += word.length + 1;
+  }
+
+  if (currentWords.length > 0) {
+    chunks.push(`<p>${currentWords.join(" ")}</p>`);
+  }
+
+  return chunks;
+}
+
 function splitHtmlIntoPages(html: string): string[] {
+  if (typeof window === "undefined" || !html.trim()) {
+    return [html || "<p><br/></p>"];
+  }
+
+  const explicitSegments = html
+    .split(/<!--\s*PAGE_BREAK\s*-->/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (explicitSegments.length > 1) {
+    const allPages: string[] = [];
+    for (const seg of explicitSegments) {
+      allPages.push(...splitSegmentIntoPages(seg, 1500));
+    }
+    return allPages.length > 0 ? allPages : [html];
+  }
+
+  return splitSegmentIntoPages(html, 860);
+}
+
+function splitSegmentIntoPages(html: string, pageBudget = 860): string[] {
   if (typeof window === "undefined" || !html.trim()) {
     return [html || "<p><br/></p>"];
   }
@@ -166,7 +281,7 @@ function splitHtmlIntoPages(html: string): string[] {
 
   if (blocks.length === 0) return [html];
 
-  const PAGE_BUDGET = 860;
+  const PAGE_BUDGET = pageBudget;
   const pages: string[] = [];
   let currentBucket: string[] = [];
   let currentWeight = 0;
@@ -201,6 +316,57 @@ function splitHtmlIntoPages(html: string): string[] {
       continue;
     }
 
+    // Split tall lists item-by-item across pages instead of jumping the whole list
+    if ((tag === "ul" || tag === "ol") && currentWeight + h > PAGE_BUDGET) {
+      const remaining = PAGE_BUDGET - currentWeight;
+      if (remaining < 64 && currentBucket.length > 0) {
+        pages.push(currentBucket.join("\n"));
+        currentBucket = [];
+        currentWeight = 0;
+      }
+      const listChunks = splitListForBudget(
+        block as HTMLElement,
+        PAGE_BUDGET - currentWeight,
+        PAGE_BUDGET
+      );
+      listChunks.forEach((chunkHtml, cIdx) => {
+        if (cIdx > 0 && currentBucket.length > 0) {
+          pages.push(currentBucket.join("\n"));
+          currentBucket = [];
+          currentWeight = 0;
+        }
+        currentBucket.push(chunkHtml);
+        const liCount = (chunkHtml.match(/<li\b/gi) || []).length;
+        currentWeight += Math.max(36, liCount * 24 + 14);
+      });
+      continue;
+    }
+
+    // Split long paragraphs at word boundaries instead of jumping the whole paragraph
+    if (tag === "p" && currentWeight + h > PAGE_BUDGET && (block.textContent || "").length >= 220) {
+      const remaining = PAGE_BUDGET - currentWeight;
+      if (remaining < 60 && currentBucket.length > 0) {
+        pages.push(currentBucket.join("\n"));
+        currentBucket = [];
+        currentWeight = 0;
+      }
+      const pChunks = splitParagraphForBudget(
+        block as HTMLElement,
+        PAGE_BUDGET - currentWeight,
+        PAGE_BUDGET
+      );
+      pChunks.forEach((chunkHtml, cIdx) => {
+        if (cIdx > 0 && currentBucket.length > 0) {
+          pages.push(currentBucket.join("\n"));
+          currentBucket = [];
+          currentWeight = 0;
+        }
+        currentBucket.push(chunkHtml);
+        currentWeight += Math.max(26, Math.ceil(chunkHtml.length / 84) * 22 + 14);
+      });
+      continue;
+    }
+
     const isHeading = tag === "h2" || tag === "h3";
     const nextH = i + 1 < blocks.length ? estimateElementHeight(blocks[i + 1]) : 0;
     const wouldOrphanHeading =
@@ -230,6 +396,8 @@ export default function WordLikeDocumentEditor({
   onChange,
   verified,
   onToggleVerified,
+  pageMargin = "normal",
+  pageOrientation = "portrait",
 }: WordLikeDocumentEditorProps) {
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
   const deskRef = useRef<HTMLDivElement | null>(null);
@@ -241,9 +409,13 @@ export default function WordLikeDocumentEditor({
   const isApplyingHistoryRef = useRef<boolean>(false);
 
   const [pages, setPages] = useState<string[]>(() =>
-    splitHtmlIntoPages(initialHtml)
+    typeof window !== "undefined"
+      ? splitHtmlIntoPages(initialHtml?.trim() ? initialHtml : "<p><br/></p>")
+      : [initialHtml?.trim() ? initialHtml : "<p><br/></p>"]
   );
   const [activePageIdx, setActivePageIdx] = useState<number>(0);
+  const [zoom, setZoom] = useState<number>(90);
+  const [estimatedPages, setEstimatedPages] = useState<number>(1);
   const [fontFamily, setFontFamily] = useState(FONT_FAMILIES[0].value);
   const [fontSizePt, setFontSizePt] = useState<number>(12);
   const [lineSpacing, setLineSpacing] = useState<string>("1.5");
@@ -370,7 +542,9 @@ export default function WordLikeDocumentEditor({
 
   useEffect(() => {
     if (initialHtml === lastEmittedHtmlRef.current) return;
-    const nextPages = splitHtmlIntoPages(initialHtml);
+    const nextPages = splitHtmlIntoPages(
+      initialHtml?.trim() ? initialHtml : "<p><br/></p>"
+    );
     historyRef.current = [nextPages];
     historyIdxRef.current = 0;
     setPages(nextPages);
@@ -387,6 +561,7 @@ export default function WordLikeDocumentEditor({
   }, [initialHtml]);
 
   useLayoutEffect(() => {
+    pageRefs.current = pageRefs.current.slice(0, pages.length);
     pages.forEach((pHtml, idx) => {
       const el = pageRefs.current[idx];
       if (el && el.innerHTML !== pHtml && document.activeElement !== el) {
@@ -433,7 +608,7 @@ export default function WordLikeDocumentEditor({
         const el = pageRefs.current[i];
         if (el) el.innerHTML = pHtml;
       });
-      const joined = snapshot.join("\n");
+      const joined = snapshot.join("\n<!-- PAGE_BREAK -->\n");
       lastEmittedHtmlRef.current = joined;
       updateStatsFromDom();
       onChange(joined);
@@ -446,7 +621,7 @@ export default function WordLikeDocumentEditor({
       nextPages ??
       pages.map((existing, idx) => pageRefs.current[idx]?.innerHTML ?? existing);
     pushHistory(currentPages);
-    const joined = currentPages.join("\n");
+    const joined = currentPages.join("\n<!-- PAGE_BREAK -->\n");
     lastEmittedHtmlRef.current = joined;
     updateStatsFromDom();
     syncToolbarWithSelection();
@@ -549,164 +724,50 @@ export default function WordLikeDocumentEditor({
       return;
     }
 
-    // Backspace at very start of Page idx > 0 always pulls content up to Page idx - 1
-    if (e.key === "Backspace" && idx > 0 && isCaretAtStartOfElement(el)) {
-      e.preventDefault();
-      const currentPages = pages.map(
-        (existing, i) => pageRefs.current[i]?.innerHTML ?? existing
-      );
-      const curText = (el.innerText || "").trim();
-
-      if (!curText && el.querySelectorAll("table, img, figure").length === 0) {
-        const nextPages = currentPages.filter((_, i) => i !== idx);
-        updatePagesPreservingScroll(nextPages);
-        emitAllPages(nextPages);
-        focusPageAt(idx - 1, true);
-        return;
-      }
-
-      const firstBlock = el.firstElementChild;
-      if (firstBlock) {
-        // If firstBlock is a continuation table, pull only its first row up
-        if (firstBlock.tagName.toLowerCase() === "table") {
-          const firstRow = firstBlock.querySelector("tbody > tr") || firstBlock.querySelector("tr");
-          const prevEl = pageRefs.current[idx - 1];
-          const prevLastTable = prevEl?.lastElementChild?.tagName.toLowerCase() === "table"
-            ? prevEl.lastElementChild
-            : null;
-
-          if (firstRow && prevLastTable) {
-            const tbody = prevLastTable.querySelector("tbody") || prevLastTable;
-            tbody.appendChild(firstRow);
-            const remainingRows = firstBlock.querySelectorAll("tbody > tr").length;
-            if (remainingRows === 0) firstBlock.remove();
-
-            const nextPages = [...currentPages];
-            nextPages[idx - 1] = prevEl!.innerHTML;
-            const remCur = el.innerHTML.trim();
-            if (!remCur) nextPages.splice(idx, 1);
-            else nextPages[idx] = remCur;
-
-            updatePagesPreservingScroll(nextPages);
-            emitAllPages(nextPages);
-            focusPageAt(idx - 1, true);
-            return;
-          }
-        }
-
-        const pulledHtml = firstBlock.outerHTML;
-        firstBlock.remove();
-        const remainingCur = el.innerHTML.trim();
-        const nextPages = [...currentPages];
-        nextPages[idx - 1] = `${nextPages[idx - 1]}\n${pulledHtml}`;
-        if (!remainingCur) {
-          nextPages.splice(idx, 1);
-        } else {
-          nextPages[idx] = remainingCur;
-        }
-        updatePagesPreservingScroll(nextPages);
-        emitAllPages(nextPages);
-        focusPageAt(idx - 1, true);
-      }
-      return;
-    }
-
-    if (e.key === "ArrowUp" && idx > 0 && isCaretAtStartOfElement(el)) {
-      e.preventDefault();
-      focusPageAt(idx - 1, true);
-      return;
-    }
-
-    if (
-      e.key === "ArrowDown" &&
-      idx + 1 < pages.length &&
-      isCaretAtEndOfElement(el)
-    ) {
-      e.preventDefault();
-      focusPageAt(idx + 1, false);
-    }
-  };
-
-  const getContentBottom = (el: HTMLElement): number => {
-    const last = el.lastElementChild;
-    if (!last) return 0;
-    return last.getBoundingClientRect().bottom - el.getBoundingClientRect().top;
-  };
-
-  const CONTENT_BOTTOM_LIMIT = PAGE_BODY_HEIGHT - 44; // 876px (respects 48px bottom padding)
-
-  const handlePageInput = (idx: number) => {
-    const el = pageRefs.current[idx];
-    if (el && getContentBottom(el) > CONTENT_BOTTOM_LIMIT) {
+    // Safely delete only the targeted figure/image when Backspace or Delete is pressed on it
+    if (e.key === "Backspace" || e.key === "Delete") {
       const sel = window.getSelection();
-      const anchorNode = sel?.anchorNode ?? null;
-      const lastChild = el.lastElementChild;
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const startEl =
+          range.startContainer instanceof HTMLElement
+            ? range.startContainer
+            : range.startContainer.parentElement;
+        const fig = startEl?.closest("figure") as HTMLElement | null;
+        const inFigCaption = Boolean(startEl?.closest("figcaption"));
+        const directImg =
+          startEl?.tagName.toLowerCase() === "img"
+            ? startEl
+            : (range.startContainer instanceof HTMLElement &&
+                range.startContainer.childNodes[range.startOffset] instanceof HTMLImageElement
+                ? (range.startContainer.childNodes[range.startOffset] as HTMLElement)
+                : null);
 
-      // If overflowing inside a multi-row table, move only the overflowing bottom row(s)
-      if (lastChild && lastChild.tagName.toLowerCase() === "table") {
-        const rows = Array.from(lastChild.querySelectorAll("tbody > tr"));
-        if (rows.length > 1) {
-          const movedRows: string[] = [];
-          let caretMoved = false;
-          while (getContentBottom(el) > CONTENT_BOTTOM_LIMIT && rows.length > 1) {
-            const r = rows.pop()!;
-            if (anchorNode && r.contains(anchorNode)) caretMoved = true;
-            movedRows.unshift(r.outerHTML);
-            r.remove();
-          }
-          if (movedRows.length > 0) {
-            const theadHtml = lastChild.querySelector("thead")?.outerHTML ?? "";
-            const contTable = `<table>${theadHtml}<tbody>${movedRows.join("")}</tbody></table>`;
-            const currentPages = pages.map(
-              (existing, i) => pageRefs.current[i]?.innerHTML ?? existing
-            );
-            const nextPages = [...currentPages];
-            if (idx + 1 < nextPages.length) {
-              nextPages[idx + 1] = `${contTable}\n${nextPages[idx + 1]}`;
-            } else {
-              nextPages.push(contTable);
-            }
-            updatePagesPreservingScroll(nextPages);
-            emitAllPages(nextPages);
-            if (caretMoved) focusPageAt(idx + 1, false);
-            return;
-          }
+        if (fig && el.contains(fig) && !inFigCaption) {
+          e.preventDefault();
+          fig.remove();
+          emitAllPages();
+          return;
         }
-      }
-
-      if (el.children.length > 1) {
-        const movedBlocks: string[] = [];
-        let caretMovedToNextPage = false;
-
-        while (getContentBottom(el) > CONTENT_BOTTOM_LIMIT && el.children.length > 1) {
-          const last = el.lastElementChild;
-          if (!last) break;
-          if (anchorNode && last.contains(anchorNode)) {
-            caretMovedToNextPage = true;
-          }
-          movedBlocks.unshift(last.outerHTML);
-          last.remove();
-        }
-
-        if (movedBlocks.length > 0) {
-          const currentPages = pages.map(
-            (existing, i) => pageRefs.current[i]?.innerHTML ?? existing
-          );
-          const nextPages = [...currentPages];
-          const movedHtml = movedBlocks.join("\n");
-          if (idx + 1 < nextPages.length) {
-            nextPages[idx + 1] = `${movedHtml}\n${nextPages[idx + 1]}`;
+        if (directImg && el.contains(directImg)) {
+          e.preventDefault();
+          const parentFig = directImg.closest("figure");
+          if (parentFig && el.contains(parentFig)) {
+            parentFig.remove();
           } else {
-            nextPages.push(movedHtml);
+            directImg.remove();
           }
-          updatePagesPreservingScroll(nextPages);
-          emitAllPages(nextPages);
-          if (caretMovedToNextPage) {
-            focusPageAt(idx + 1, false);
-          }
+          emitAllPages();
           return;
         }
       }
+    }
+  };
+
+  const handlePageInput = (idx: number) => {
+    const el = pageRefs.current[idx];
+    if (el) {
+      setEstimatedPages(Math.max(1, Math.ceil(el.scrollHeight / PAGE_BODY_HEIGHT)));
     }
     emitAllPages();
   };
@@ -803,6 +864,13 @@ export default function WordLikeDocumentEditor({
 
   const applyHeadingOrParagraph = (tag: string) => {
     setBlockStyle(tag);
+    // If cursor is currently trapped inside a bullet/numbered list, exit the list first
+    // so headings or paragraphs don't stay stuck as list items.
+    if (document.queryCommandState("insertUnorderedList")) {
+      document.execCommand("insertUnorderedList", false);
+    } else if (document.queryCommandState("insertOrderedList")) {
+      document.execCommand("insertOrderedList", false);
+    }
     exec("formatBlock", `<${tag}>`);
   };
 
@@ -976,10 +1044,14 @@ export default function WordLikeDocumentEditor({
   };
 
   const scrollToHeading = (id: string) => {
-    for (const el of pageRefs.current) {
+    for (let i = 0; i < pageRefs.current.length; i++) {
+      const el = pageRefs.current[i];
       const target = el?.querySelector(`#${CSS.escape(id)}`);
       if (target) {
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        setActivePageIdx(i);
+        requestAnimationFrame(() => {
+          target.scrollIntoView({ behavior: "smooth", block: "center" });
+        });
         break;
       }
     }
@@ -1314,6 +1386,36 @@ export default function WordLikeDocumentEditor({
             <Trash2 className="w-3 h-3" /> Col
           </button>
         </div>
+
+        <div className="eq-tb-group" style={{ borderRight: "none" }}>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(50, z - 10))}
+            title="Zoom Out"
+            aria-label="Zoom Out"
+            className="eq-tb-btn"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(100)}
+            title="Reset Zoom to 100%"
+            className="eq-tb-pill"
+            style={{ minWidth: "46px", justifyContent: "center" }}
+          >
+            {zoom}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(150, z + 10))}
+            title="Zoom In"
+            aria-label="Zoom In"
+            className="eq-tb-btn"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {showFindReplace && (
@@ -1392,9 +1494,10 @@ export default function WordLikeDocumentEditor({
             style={{
               display: "flex",
               flexDirection: "column",
-              gap: "28px",
+              gap: "18px",
               width: "100%",
-              maxWidth: "816px",
+              maxWidth: pageOrientation === "landscape" ? "1123px" : "794px",
+              zoom: zoom / 100,
             }}
           >
             {pages.map((_, idx) => (
@@ -1406,7 +1509,6 @@ export default function WordLikeDocumentEditor({
                   border: "1px solid #d0d7de",
                   boxShadow: "0 4px 16px rgba(0, 0, 0, 0.08)",
                   borderRadius: "3px",
-                  overflow: "hidden",
                 }}
               >
                 <div
@@ -1424,20 +1526,11 @@ export default function WordLikeDocumentEditor({
                   }}
                 >
                   <span>
-                    Page {idx + 1} of {pages.length}
+                    A4 {pageOrientation === "landscape" ? "Landscape" : "Portrait"} — Page {idx + 1} of {pages.length}
                   </span>
-                  {pages.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeletePage(idx)}
-                      title={`Remove Page ${idx + 1}`}
-                      aria-label={`Remove Page ${idx + 1}`}
-                      className="eq-tb-btn"
-                      style={{ width: "24px", height: "24px", color: "#6f6f6f" }}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                  <span className="text-[11px] font-normal text-[#8d8d8d]">
+                    Margin: {pageMargin}
+                  </span>
                 </div>
                 <div
                   ref={(el) => {
@@ -1450,11 +1543,16 @@ export default function WordLikeDocumentEditor({
                   onInput={() => handlePageInput(idx)}
                   role="textbox"
                   aria-multiline="true"
-                  aria-label={`Editable document page ${idx + 1} of ${pages.length}`}
+                  aria-label="Editable document"
                   className="word-page-canvas eq-page-body"
                   style={{
-                    minHeight: "920px",
-                    padding: "44px 56px 48px",
+                    minHeight: `${pageOrientation === "landscape" ? 794 : 1123}px`,
+                    padding:
+                      pageMargin === "narrow"
+                        ? "32px 36px 40px"
+                        : pageMargin === "wide"
+                          ? "64px 72px 72px"
+                          : "48px 56px 56px",
                     backgroundColor: "#ffffff",
                     color: "#161616",
                     outline: "none",
@@ -1462,15 +1560,6 @@ export default function WordLikeDocumentEditor({
                 />
               </div>
             ))}
-
-            <button
-              type="button"
-              onClick={handleAddBlankPage}
-              className="eq-add-page-btn"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Blank Page
-            </button>
           </div>
         </div>
       </div>
@@ -1479,7 +1568,8 @@ export default function WordLikeDocumentEditor({
       <div className="eq-editor-footer">
         <div className="eq-footer-meta">
           <span>
-            <strong>{pages.length}</strong> {pages.length === 1 ? "page" : "pages"}
+            <strong>~{estimatedPages}</strong>{" "}
+            {estimatedPages === 1 ? "page" : "pages"}
           </span>
           <span>•</span>
           <span>
@@ -1490,7 +1580,7 @@ export default function WordLikeDocumentEditor({
             <strong>{outline.length}</strong> headings
           </span>
           <span>•</span>
-          <span>Backspace at page top pulls text/rows up • Ctrl/Cmd+Enter splits page</span>
+          <span>Full native editing • Ctrl/Cmd+Enter inserts page break</span>
         </div>
 
         <button

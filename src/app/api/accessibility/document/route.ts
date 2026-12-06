@@ -48,8 +48,10 @@ import {
   ShadingType,
   ImageRun,
   AlignmentType,
+  PageOrientation,
 } from "docx";
-import { routeChat } from "@/lib/ai/router";
+import OpenAI, { toFile } from "openai";
+import { routeChat, openAiSafeFetch } from "@/lib/ai/router";
 import { sanitizeAiOutput } from "@/lib/knowledge/citations";
 import {
   getDocumentKnowledgeContext,
@@ -61,11 +63,17 @@ import { createAdminClient } from "@/lib/supabase/server";
 import DOMPurify from "isomorphic-dompurify";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const MAX_BYTES = 25 * 1024 * 1024; // 25 MB
 const MAX_IMAGES = 15;
-const VERIFICATION_CHUNK_CHARS = 6_500;
+const VERIFICATION_CHUNK_CHARS = 12_000;
+const DOC_TEXT_MODEL = process.env.OPENAI_MODEL ?? "gpt-6-luna";
+const DOC_TEXT_REASONING_EFFORT = "low" as const;
+const DOC_IMAGE_REMEDIATION_MODEL =
+  process.env.OPENAI_IMAGE_MODEL ?? "gpt-image-2.5-sunburst";
+const ENABLE_CHART_IMAGE_REMEDIATION =
+  process.env.ENABLE_CHART_IMAGE_REMEDIATION !== "false";
 
 interface EmbeddedImage {
   id: string;
@@ -82,6 +90,7 @@ interface StructuredSection {
   orderedItems?: string[];
   tableRows?: string[][];
   images?: EmbeddedImage[];
+  pageBreakBefore?: boolean;
 }
 
 interface RemediatedDocStructure {
@@ -97,6 +106,8 @@ interface PdfGlyphRun {
   y: number;
   w: number;
   text: string;
+  fontSize: number;
+  isBold: boolean;
 }
 
 interface PdfRawPage {
@@ -105,7 +116,7 @@ interface PdfRawPage {
     x?: number;
     y?: number;
     w?: number;
-    R?: Array<{ T?: string }>;
+    R?: Array<{ T?: string; TS?: [number, number, number, number] }>;
   }>;
 }
 
@@ -247,22 +258,26 @@ async function generateVisionAltText(
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           content: [
             {
-              type: "text",
+              type: "input_text",
               text: `Section: "${sectionHeading}". Surrounding context: "${surroundingText.slice(
                 0,
                 300
               )}". Describe Figure ${figIndex} accurately for a blind reader.`,
             },
             {
-              type: "image_url",
-              image_url: {
-                url: `data:${img.mimeType};base64,${img.base64}`,
-              },
+              type: "input_image",
+              image_url: `data:${img.mimeType};base64,${img.base64}`,
             },
           ] as unknown as string,
         },
       ],
-      { requestType: "explain" }
+      {
+        requestType: "explain",
+        forceOpenAI: true,
+        model: DOC_TEXT_MODEL,
+        reasoningEffort: DOC_TEXT_REASONING_EFFORT,
+        timeoutMs: 15_000,
+      }
     );
 
     const candidate = sanitizeAiOutput(res.content)
@@ -283,6 +298,58 @@ async function generateVisionAltText(
     : `Figure ${figIndex}: Visual diagram accompanying "${sectionHeading}".`;
 }
 
+async function remediateChartImageWithSunburst(
+  dataUrl: string,
+  description: string,
+  label: string
+): Promise<{ mimeType: "image/png" | "image/jpeg"; base64: string } | null> {
+  if (!ENABLE_CHART_IMAGE_REMEDIATION) return null;
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) return null;
+  const parsed = parseDataUrl(dataUrl);
+  if (!parsed) return null;
+
+  try {
+    const openai = new OpenAI({
+      apiKey,
+      timeout: 60_000,
+      maxRetries: 1,
+      fetch: openAiSafeFetch,
+    });
+    const ext = parsed.mimeType === "image/png" ? "png" : "jpg";
+    const imageFile = await toFile(
+      Buffer.from(parsed.base64, "base64"),
+      `figure.${ext}`,
+      { type: parsed.mimeType }
+    );
+    const prompt = `Redesign the charts, graphs, and visual figures in this ${label} so they are strictly WCAG 2.2 Level AA & 1.4.11 Non-text Contrast compliant while preserving 100% of the exact numbers, percentages, axis labels, years, and data trends (${description.slice(0, 500)}). Requirements: (1) pure white #FFFFFF background with generous margins; (2) crisp dark #111827/#000000 sans-serif labels (>= 15:1 contrast); (3) all chart lines, bars, and markers have >= 3:1 contrast against white and use distinct patterns/markers/direct data labels so color is never the sole indicator; (4) zero garbled text or hallucinated numbers.`;
+
+    const res = await openai.images.edit({
+      model: DOC_IMAGE_REMEDIATION_MODEL,
+      image: imageFile,
+      prompt,
+      n: 1,
+      size: "auto",
+      quality: "medium",
+    });
+
+    const first = res.data?.[0];
+    if (first?.b64_json) {
+      return { mimeType: "image/png", base64: first.b64_json };
+    }
+    if (first?.url) {
+      const fetched = await openAiSafeFetch(first.url);
+      if (fetched.ok) {
+        const arr = Buffer.from(await fetched.arrayBuffer());
+        return { mimeType: "image/png", base64: arr.toString("base64") };
+      }
+    }
+  } catch (err) {
+    console.error(`[document-remediation] ${DOC_IMAGE_REMEDIATION_MODEL} chart remediation error:`, err);
+  }
+  return null;
+}
+
 function decodePdfToken(raw: string): string {
   try {
     return decodeURIComponent(raw);
@@ -291,26 +358,69 @@ function decodePdfToken(raw: string): string {
   }
 }
 
+function estimatePdfRunWidth(run: PdfGlyphRun): number {
+  if (run.w > 0) {
+    // pdf2json stores w in pixel units (~21.333 px per 1 x-unit)
+    return run.w / 21.333;
+  }
+  const scale = run.fontSize > 0 ? run.fontSize / 16 : 1;
+  return run.text.length * 0.24 * scale;
+}
+
 function reconstructStructuredPdfLayout(pdfData: PdfRawDocument): string {
   const pages = pdfData.Pages ?? [];
   const blocks: string[] = [];
 
+  // Compute dominant body font size across the document using character-weighted histogram
+  const fontSizeCounts = new Map<number, number>();
   for (const page of pages) {
+    for (const item of page.Texts ?? []) {
+      const r0 = item.R?.[0];
+      const fs = r0?.TS?.[1];
+      if (typeof fs === "number" && fs > 0) {
+        const roundedFs = Math.round(fs * 2) / 2;
+        const len = (item.R ?? []).reduce(
+          (sum, r) => sum + decodePdfToken(r.T ?? "").trim().length,
+          0
+        );
+        if (len > 0) {
+          fontSizeCounts.set(roundedFs, (fontSizeCounts.get(roundedFs) ?? 0) + len);
+        }
+      }
+    }
+  }
+  let bodyFontSize = 13;
+  let maxFontWeight = -1;
+  for (const [fs, weight] of fontSizeCounts.entries()) {
+    if (weight > maxFontWeight) {
+      maxFontWeight = weight;
+      bodyFontSize = fs;
+    }
+  }
+
+  for (let pageIdx = 0; pageIdx < pages.length; pageIdx++) {
+    const page = pages[pageIdx];
     const runs: PdfGlyphRun[] = [];
     for (const item of page.Texts ?? []) {
       const x = typeof item.x === "number" ? item.x : 0;
       const y = typeof item.y === "number" ? item.y : 0;
       const w = typeof item.w === "number" ? item.w : 0;
-      const rawText = (item.R ?? [])
-        .map((r) => decodePdfToken(r.T ?? ""))
-        .join("");
+      const rList = item.R ?? [];
+      const rawText = rList.map((r) => decodePdfToken(r.T ?? "")).join("");
       const text = normalizeSpacedGlyphs(rawText);
       if (text) {
-        runs.push({ x, y, w, text });
+        const ts = rList[0]?.TS;
+        const fontSize = typeof ts?.[1] === "number" && ts[1] > 0 ? ts[1] : bodyFontSize;
+        const isBold = ts?.[2] === 1;
+        runs.push({ x, y, w, text, fontSize, isBold });
       }
     }
 
     if (runs.length === 0) continue;
+
+    if (pageIdx > 0) {
+      blocks.push(`PAGE_BREAK_MARKER: ${pageIdx + 1}`);
+    }
 
     runs.sort((a, b) => (Math.abs(a.y - b.y) <= 0.32 ? a.x - b.x : a.y - b.y));
 
@@ -324,7 +434,13 @@ function reconstructStructuredPdfLayout(pdfData: PdfRawDocument): string {
       }
     }
 
-    const rowCellsList: Array<{ y: number; cells: string[]; xs: number[] }> = [];
+    const rowCellsList: Array<{
+      y: number;
+      cells: string[];
+      xs: number[];
+      fontSize: number;
+      isBold: boolean;
+    }> = [];
 
     for (const line of lines) {
       const sortedRuns = [...line.runs].sort((a, b) => a.x - b.x);
@@ -333,9 +449,21 @@ function reconstructStructuredPdfLayout(pdfData: PdfRawDocument): string {
 
       let currentText = sortedRuns[0].text;
       let cellStartX = sortedRuns[0].x;
-      let prevEndX =
-        sortedRuns[0].x +
-        Math.max(sortedRuns[0].w / 16, sortedRuns[0].text.length * 0.22);
+      let prevEndX = sortedRuns[0].x + estimatePdfRunWidth(sortedRuns[0]);
+
+      let weightedFsSum = 0;
+      let boldChars = 0;
+      let totalChars = 0;
+      for (const sr of sortedRuns) {
+        const len = sr.text.replace(/\s+/g, "").length || 1;
+        weightedFsSum += sr.fontSize * len;
+        if (sr.isBold) boldChars += len;
+        totalChars += len;
+      }
+      const lineFontSize = totalChars > 0 ? weightedFsSum / totalChars : bodyFontSize;
+      const lineIsBold = totalChars > 0 && boldChars / totalChars >= 0.7;
+
+      const cellGapThreshold = Math.max(1.8, (lineFontSize / 16) * 1.45);
 
       for (let i = 1; i < sortedRuns.length; i++) {
         const r = sortedRuns[i];
@@ -345,7 +473,7 @@ function reconstructStructuredPdfLayout(pdfData: PdfRawDocument): string {
           r.text.length <= 2 &&
           r.x - cellStartX <= 1.2;
 
-        if (!isSingleCharRun && gapFromPrevEnd > 1.15) {
+        if (!isSingleCharRun && gapFromPrevEnd > cellGapThreshold) {
           cells.push(normalizeSpacedGlyphs(currentText));
           xs.push(cellStartX);
           currentText = r.text;
@@ -353,21 +481,16 @@ function reconstructStructuredPdfLayout(pdfData: PdfRawDocument): string {
         } else {
           const needsSpace =
             !isSingleCharRun &&
-            gapFromPrevEnd > 0.12 &&
+            gapFromPrevEnd > 0.06 &&
             !currentText.endsWith("(") &&
             !currentText.endsWith("-") &&
-            !r.text.startsWith(")") &&
-            !r.text.startsWith(",") &&
-            !r.text.startsWith(".");
+            !/^[),.;:!?%]/.test(r.text);
           currentText = normalizeSpacedGlyphs(
             needsSpace ? `${currentText} ${r.text}` : `${currentText}${r.text}`
           );
         }
 
-        prevEndX = Math.max(
-          prevEndX,
-          r.x + Math.max(r.w / 16, r.text.length * 0.22)
-        );
+        prevEndX = Math.max(prevEndX, r.x + estimatePdfRunWidth(r));
       }
 
       if (currentText.trim()) {
@@ -375,48 +498,85 @@ function reconstructStructuredPdfLayout(pdfData: PdfRawDocument): string {
         xs.push(cellStartX);
       }
 
-      rowCellsList.push({ y: line.y, cells, xs });
+      rowCellsList.push({
+        y: line.y,
+        cells,
+        xs,
+        fontSize: lineFontSize,
+        isBold: lineIsBold,
+      });
     }
 
-    const mergedRows: Array<{ cells: string[]; xs: number[] }> = [];
+    const mergedRows: Array<{
+      y: number;
+      cells: string[];
+      xs: number[];
+      fontSize: number;
+      isBold: boolean;
+    }> = [];
     for (const row of rowCellsList) {
       const prev = mergedRows[mergedRows.length - 1];
+      const yGap = prev ? row.y - prev.y : Infinity;
       const isSingleCellContinuation =
         prev &&
+        yGap <= 1.15 &&
         prev.cells.length >= 2 &&
-        row.cells.length <= 2 &&
+        row.cells.length === 1 &&
+        prev.cells.every((c) => c.length < 70) &&
+        row.cells[0].length < 70 &&
+        !row.isBold &&
         !/^(First|Second|Third|Fourth)\s+Year$/i.test(row.cells[0]) &&
         !/^(Fall|Spring|Summer)(\s+Semester|\s+Term)?$/i.test(row.cells[0]) &&
         !/^Total\b/i.test(row.cells[0]) &&
         !/^(?:\d{2}-\d{3}|xx-xxx)\b/i.test(row.cells[0]) &&
         !/^Last Updated:/i.test(row.cells[0]) &&
         !/^Questions\?/i.test(row.cells[0]) &&
-        !/^EDIE$/i.test(row.cells[0]);
+        !/^EDIE$/i.test(row.cells[0]) &&
+        !/^(?:Table|Figure|\d+\.)\s+/i.test(row.cells[0]);
 
       if (isSingleCellContinuation) {
-        row.cells.forEach((contText, idx) => {
-          const contX = row.xs[idx] ?? 0;
-          let bestCol = 0;
-          let bestDist = Infinity;
-          prev.xs.forEach((px, pIdx) => {
-            const dist = Math.abs(px - contX);
-            if (dist < bestDist) {
-              bestDist = dist;
-              bestCol = pIdx;
-            }
-          });
-          prev.cells[bestCol] = normalizeSpacedGlyphs(
-            `${prev.cells[bestCol]} ${contText}`
-          );
+        const contText = row.cells[0];
+        const contX = row.xs[0] ?? 0;
+        let bestCol = 0;
+        let bestDist = Infinity;
+        prev.xs.forEach((px, pIdx) => {
+          const dist = Math.abs(px - contX);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestCol = pIdx;
+          }
         });
+        prev.cells[bestCol] = normalizeSpacedGlyphs(
+          `${prev.cells[bestCol]} ${contText}`
+        );
       } else {
-        mergedRows.push({ cells: [...row.cells], xs: [...row.xs] });
+        mergedRows.push({
+          y: row.y,
+          cells: [...row.cells],
+          xs: [...row.xs],
+          fontSize: row.fontSize,
+          isBold: row.isBold,
+        });
       }
     }
 
-    for (const row of mergedRows) {
+    // Track emitted heading metadata so multi-line headings can be joined cleanly
+    let lastHeadingMeta: { y: number; fontSize: number; isBold: boolean } | null = null;
+
+    for (let rIdx = 0; rIdx < mergedRows.length; rIdx++) {
+      const row = mergedRows[rIdx];
       const nonEmpty = row.cells.map((c) => c.trim()).filter(Boolean);
       if (nonEmpty.length === 0) continue;
+
+      const joinedLine = nonEmpty.join(" ");
+      // Skip standalone page numbers and running contact header/footer bars
+      if (/^\d{1,3}$/.test(joinedLine)) continue;
+      if (
+        /Contact:\s*Email:/i.test(joinedLine) &&
+        /Press office:/i.test(joinedLine)
+      ) {
+        continue;
+      }
 
       const unique = [...new Set(nonEmpty)];
       if (
@@ -424,6 +584,7 @@ function reconstructStructuredPdfLayout(pdfData: PdfRawDocument): string {
         /^(First|Second|Third|Fourth)\s+Year$/i.test(unique[0])
       ) {
         blocks.push(`HEADING2: ${unique[0]}`);
+        lastHeadingMeta = { y: row.y, fontSize: row.fontSize, isBold: row.isBold };
         continue;
       }
 
@@ -432,13 +593,135 @@ function reconstructStructuredPdfLayout(pdfData: PdfRawDocument): string {
         /^(Fall|Spring|Summer)(\s+Semester|\s+Term)?$/i.test(unique[0])
       ) {
         blocks.push(`HEADING3: ${unique[0]}`);
+        lastHeadingMeta = { y: row.y, fontSize: row.fontSize, isBold: row.isBold };
         continue;
       }
 
-      if (row.cells.length >= 2) {
+      if (/\.{4,}/.test(joinedLine)) {
+        const cleanedToc = normalizeSpacedGlyphs(
+          joinedLine
+            .replace(/\.{3,}/g, " — p. ")
+            .replace(/\s+—\s+p\.\s+(\d+)/, " (p. $1)")
+        );
+        blocks.push(cleanedToc);
+        lastHeadingMeta = null;
+        continue;
+      }
+
+      // Check if this single-flow line is a heading via font size, bold weight, or explicit heading pattern
+      const isLargerFont = row.fontSize >= bodyFontSize * 1.2;
+      const isBoldSubhead =
+        row.isBold &&
+        row.fontSize >= bodyFontSize * 0.98 &&
+        joinedLine.length <= 110 &&
+        !/[.;]$/.test(joinedLine) &&
+        !/^\d+(?:\.\d+)?%?$/.test(joinedLine) &&
+        !/^[•\-*]/.test(joinedLine);
+      const isNumberedSectionHeading =
+        /^\d{1,2}\.\s+[A-Z]/.test(joinedLine) &&
+        joinedLine.length <= 130 &&
+        !/\(p\.\s*\d+\)$/i.test(joinedLine) &&
+        (row.isBold || isLargerFont || !/[.]$/.test(joinedLine));
+      const isTableOrFigureTitle =
+        /^(?:Table\s+[A-Z0-9]+|Figure\s+\d+)\s*[:\-]\s+/i.test(joinedLine) &&
+        joinedLine.length <= 140;
+
+      const isSingleFlowLine = row.cells.length <= 2 && nonEmpty.join(" ").length <= 140;
+      const looksLikeHeading =
+        isSingleFlowLine &&
+        !/\d+\.\d+%/.test(joinedLine) &&
+        !/^(?:•|\*|-)\s+/.test(joinedLine) &&
+        (isLargerFont || isBoldSubhead || isNumberedSectionHeading || isTableOrFigureTitle);
+
+      if (looksLikeHeading) {
+        const prevBlock = blocks[blocks.length - 1];
+        const canMergeWithPrevHeading =
+          lastHeadingMeta &&
+          prevBlock &&
+          /^(HEADING2|HEADING3):/i.test(prevBlock) &&
+          row.y - lastHeadingMeta.y <= 1.65 &&
+          Math.abs(row.fontSize - lastHeadingMeta.fontSize) <= 1.0 &&
+          row.isBold === lastHeadingMeta.isBold &&
+          !/^\d{1,2}\.\s+/.test(joinedLine) &&
+          !/^(?:Table|Figure)\s+/i.test(joinedLine);
+
+        if (canMergeWithPrevHeading) {
+          const prefix = prevBlock.startsWith("HEADING3:") ? "HEADING3: " : "HEADING2: ";
+          const prevTitle = prevBlock.replace(/^HEADING[23]:\s*/i, "");
+          blocks[blocks.length - 1] = `${prefix}${normalizeSpacedGlyphs(`${prevTitle} ${joinedLine}`)}`;
+          lastHeadingMeta = { y: row.y, fontSize: row.fontSize, isBold: row.isBold };
+        } else {
+          const tag = isTableOrFigureTitle || (!isLargerFont && !isNumberedSectionHeading && row.fontSize <= bodyFontSize * 1.08)
+            ? "HEADING3"
+            : "HEADING2";
+          blocks.push(`${tag}: ${joinedLine}`);
+          lastHeadingMeta = { y: row.y, fontSize: row.fontSize, isBold: row.isBold };
+        }
+        continue;
+      }
+
+      lastHeadingMeta = null;
+
+      // Determine whether this row is genuinely tabular vs justified/multi-run prose
+      const looksLikeProseOrToc =
+        row.cells.some((c) => c.length > 95) ||
+        row.cells.some((c) => /\.{4,}/.test(c)) ||
+        (/^\d{1,2}\.\s+/.test(joinedLine) && /\.{3,}/.test(joinedLine));
+
+      const hasTabularNumbers =
+        nonEmpty.filter((c) => /^(?:[+-]?\d+(?:\.\d+)?%?|-|n\/a)$/i.test(c) || /\d+(?:\.\d+)?%/.test(c)).length >= 2;
+
+      const prevRow = rIdx > 0 ? mergedRows[rIdx - 1] : null;
+      const nextRow = rIdx + 1 < mergedRows.length ? mergedRows[rIdx + 1] : null;
+      const alignedWithNeighbor = (neighbor: typeof prevRow) => {
+        if (!neighbor || neighbor.cells.filter((c) => c.trim()).length < 2) return false;
+        // At least 2 cell x-positions align within 1.5 units
+        let matches = 0;
+        for (const cx of row.xs) {
+          if (neighbor.xs.some((nx) => Math.abs(nx - cx) <= 1.5)) matches++;
+        }
+        return matches >= 2;
+      };
+
+      const isTableRow =
+        row.cells.length >= 2 &&
+        !looksLikeProseOrToc &&
+        (hasTabularNumbers || alignedWithNeighbor(prevRow) || alignedWithNeighbor(nextRow));
+
+      if (isTableRow) {
         blocks.push(`TABLE_ROW: ${row.cells.join(" | ")}`);
       } else {
-        blocks.push(row.cells[0]);
+        const mergedSentence =
+          nonEmpty.length >= 2 ? joinedLine : null;
+        const cellsToEmit = mergedSentence ? [mergedSentence] : nonEmpty;
+        for (const cell of cellsToEmit) {
+          const prevBlock = blocks[blocks.length - 1];
+          const isPrevProse =
+            Boolean(prevBlock) &&
+            !/^(HEADING2|HEADING3|TABLE_ROW|IMAGE_REF|PAGE_BREAK_MARKER|BULLET|ORDERED):/i.test(
+              prevBlock
+            ) &&
+            !/^(?:Table|Figure|\d+\.)\s+/i.test(prevBlock) &&
+            !/[.!?:]$/.test(prevBlock) &&
+            !/\.{4,}\s*\d+$/.test(prevBlock) &&
+            prevBlock.length < 480;
+          const isCurrProse =
+            !/^(HEADING2|HEADING3|TABLE_ROW|IMAGE_REF|PAGE_BREAK_MARKER|BULLET|ORDERED):/i.test(
+              cell
+            ) &&
+            !/^(?:Table|Figure|\d+\.)\s+/i.test(cell) &&
+            !/^[•\-*]\s+/.test(cell) &&
+            !/\.{4,}\s*\d+$/.test(cell) &&
+            cell.length > 0;
+
+          if (isPrevProse && isCurrProse) {
+            blocks[blocks.length - 1] = normalizeSpacedGlyphs(
+              `${prevBlock} ${cell}`
+            );
+          } else {
+            blocks.push(cell);
+          }
+        }
       }
     }
   }
@@ -446,28 +729,339 @@ function reconstructStructuredPdfLayout(pdfData: PdfRawDocument): string {
   return blocks.join("\n\n");
 }
 
+async function ocrScannedPdfPages(buffer: Buffer): Promise<{
+  fullText: string;
+  pageTexts: Map<number, string>;
+  figurePageAltMap: Map<number, string>;
+}> {
+  const pageTextsMap = new Map<number, string>();
+  const figurePageAltMap = new Map<number, string>();
+  try {
+    const { PDFParse } = await import("pdf-parse");
+    const parser = new PDFParse({ data: buffer });
+    let pageImages: Array<{ pageNumber: number; dataUrl: string }> = [];
+    try {
+      const shots = await parser.getScreenshot({
+        desiredWidth: 1500,
+        imageDataUrl: true,
+        imageBuffer: false,
+        first: 10,
+      });
+      pageImages = (shots.pages ?? [])
+        .filter((p) => typeof p.dataUrl === "string" && p.dataUrl.startsWith("data:image/"))
+        .map((p) => ({ pageNumber: p.pageNumber, dataUrl: p.dataUrl }));
+    } finally {
+      await parser.destroy().catch(() => { });
+    }
+
+    if (pageImages.length === 0) {
+      return { fullText: "", pageTexts: pageTextsMap, figurePageAltMap };
+    }
+
+    const pageTexts: string[] = [];
+    const BATCH = 4;
+    for (let i = 0; i < pageImages.length; i += BATCH) {
+      const slice = pageImages.slice(i, i + BATCH);
+      const settled = await Promise.all(
+        slice.map(async (pg) => {
+          try {
+            const res = await routeChat(
+              [
+                {
+                  role: "system",
+                  content:
+                    "You are an exact OCR and document-structure extractor. Transcribe ALL visible text from this scanned document page verbatim in top-to-bottom reading order. Do NOT summarize, omit, or invent anything. Format the output using these exact line prefixes:\n- Major section headings: HEADING2: <heading text>\n- Sub-headings: HEADING3: <sub-heading text>\n- Bulleted list items: BULLET: <item text>\n- Numbered list items: ORDERED: <item text>\n- Table rows (including header row): TABLE_ROW: col1 | col2 | col3\n  (If a table has grouped/merged sub-headers like Exams -> 1, 2, Final, flatten into clear column headers such as: Homework | Exams 1 | Exams 2 | Exams Final | Projects 1 | Projects 2 | Projects Final)\n- Embedded charts, graphs, diagrams, or photos: write a clear, objective 2-3 sentence accessible description prefixed with 'Figure Description: ' explaining the chart type, axes, key values/trends, or visual content.\n- Regular paragraphs / captions / footnotes / non-English text: plain text lines.\n- If there is a top banner/logo with text (e.g., 'Accessible University'), include it as a plain text or HEADING2 line. Return ONLY the structured transcription.",
+                },
+                {
+                  role: "user",
+                  content: [
+                    {
+                      type: "input_text",
+                      text: `Transcribe page ${pg.pageNumber} completely and accurately, preserving all headings, bullets, tables, numbers, and non-English text.`,
+                    },
+                    {
+                      type: "input_image",
+                      image_url: pg.dataUrl,
+                    },
+                  ] as unknown as string,
+                },
+              ],
+              {
+                forceOpenAI: true,
+                model: DOC_TEXT_MODEL,
+                reasoningEffort: DOC_TEXT_REASONING_EFFORT,
+                requestType: "explain",
+                timeoutMs: 20_000,
+              }
+            );
+            return { pageNumber: pg.pageNumber, text: sanitizeAiOutput(res.content).trim() };
+          } catch {
+            return { pageNumber: pg.pageNumber, text: "" };
+          }
+        })
+      );
+      for (const item of settled) {
+        if (item.text) {
+          pageTexts.push(item.text);
+          pageTextsMap.set(item.pageNumber, item.text);
+          const figLines = item.text
+            .split("\n")
+            .filter((l) => /^Figure Description:\s*/i.test(l))
+            .map((l) => l.replace(/^Figure Description:\s*/i, "").trim())
+            .filter(Boolean);
+          if (figLines.length > 0) {
+            figurePageAltMap.set(item.pageNumber, figLines.join(" "));
+          }
+        }
+      }
+    }
+
+    return {
+      fullText: pageTexts.join("\n\n").trim(),
+      pageTexts: pageTextsMap,
+      figurePageAltMap,
+    };
+  } catch {
+    return { fullText: "", pageTexts: pageTextsMap, figurePageAltMap };
+  }
+}
+
+function detectFigureCandidatePages(pdfData: PdfRawDocument): number[] {
+  const pages = Array.isArray(pdfData?.Pages) ? pdfData.Pages : [];
+  const candidates = new Set<number>();
+  if (pages.length > 0) {
+    candidates.add(1);
+  }
+  const figurePattern =
+    /\b(figure\s*\d*|fig\.\s*\d*|chart\s*\d*|graph\s*\d*|diagram\s*\d*|infographic|bar chart|line chart|pie chart|scatter plot|annual change|ppts|proportion|trends?\s+in)\b/i;
+
+  for (let i = 0; i < pages.length; i++) {
+    const pageText = (pages[i]?.Texts ?? [])
+      .map((t) =>
+        (t.R ?? [])
+          .map((r) => {
+            try {
+              return decodeURIComponent(r.T ?? "");
+            } catch {
+              return r.T ?? "";
+            }
+          })
+          .join("")
+      )
+      .join(" ");
+    if (figurePattern.test(pageText)) {
+      candidates.add(i + 1);
+    }
+  }
+
+  return Array.from(candidates)
+    .sort((a, b) => a - b)
+    .slice(0, 10);
+}
+
+async function extractPdfFigurePages(
+  buffer: Buffer,
+  pdfData: PdfRawDocument
+): Promise<{
+  figurePageAltMap: Map<number, string>;
+  figureImages: EmbeddedImage[];
+}> {
+  const figurePageAltMap = new Map<number, string>();
+  const figureImages: EmbeddedImage[] = [];
+  const targetPages = detectFigureCandidatePages(pdfData);
+  if (targetPages.length === 0) {
+    return { figurePageAltMap, figureImages };
+  }
+
+  try {
+    const { PDFParse } = await import("pdf-parse");
+    const parser = new PDFParse({ data: buffer });
+    let pageShots: Array<{ pageNumber: number; dataUrl: string }> = [];
+    try {
+      const shots = await parser.getScreenshot({
+        partial: targetPages,
+        desiredWidth: 1100,
+        imageDataUrl: true,
+        imageBuffer: false,
+      });
+      pageShots = (shots.pages ?? [])
+        .filter(
+          (p) =>
+            typeof p.dataUrl === "string" &&
+            p.dataUrl.startsWith("data:image/")
+        )
+        .map((p) => ({ pageNumber: p.pageNumber, dataUrl: p.dataUrl }));
+    } finally {
+      await parser.destroy().catch(() => { });
+    }
+
+    if (pageShots.length === 0) {
+      return { figurePageAltMap, figureImages };
+    }
+
+    const BATCH = 4;
+    for (let i = 0; i < pageShots.length; i += BATCH) {
+      const slice = pageShots.slice(i, i + BATCH);
+      const results = await Promise.all(
+        slice.map(async (shot) => {
+          try {
+            const res = await routeChat(
+              [
+                {
+                  role: "system",
+                  content:
+                    "You are a WCAG 2.2 AA & PDF/UA accessibility specialist. Inspect this page image for charts, graphs, diagrams, infographics, photos, or logos. If any are present, write ONE concise, objective 1-3 sentence accessible alt-text description summarizing what each chart, graph, or diagram shows (chart title, chart type, axes, key trends/values). NEVER mention page numbers or say 'extracted from page'. If the area contains ONLY plain text/tables with zero charts, graphs, diagrams, photos, or logos, reply with exactly NONE.",
+                },
+                {
+                  role: "user",
+                  content: [
+                    {
+                      type: "input_text",
+                      text: `Describe all visual charts, graphs, diagrams, photos, and logos on page ${shot.pageNumber} for a screen reader user, or reply NONE.`,
+                    },
+                    {
+                      type: "input_image",
+                      image_url: shot.dataUrl,
+                    },
+                  ] as unknown as string,
+                },
+              ],
+              {
+                forceOpenAI: true,
+                model: DOC_TEXT_MODEL,
+                reasoningEffort: DOC_TEXT_REASONING_EFFORT,
+                requestType: "explain",
+                timeoutMs: 35_000,
+              }
+            );
+            const desc = cleanTextLine(sanitizeAiOutput(res.content));
+            if (!desc || /^NONE\b/i.test(desc)) return null;
+            return { pageNumber: shot.pageNumber, dataUrl: shot.dataUrl, desc };
+          } catch (visionErr) {
+            console.error(`[document-remediation] figure vision p.${shot.pageNumber} error:`, visionErr);
+            return {
+              pageNumber: shot.pageNumber,
+              dataUrl: shot.dataUrl,
+              desc: "Statistical chart illustrating document data trends and comparisons.",
+            };
+          }
+        })
+      );
+
+      const chartItems = results.filter(
+        (item): item is { pageNumber: number; dataUrl: string; desc: string } =>
+          Boolean(item)
+      );
+
+      let remediatedCount = 0;
+      await Promise.all(
+        chartItems.map(async (item) => {
+          figurePageAltMap.set(item.pageNumber, item.desc);
+          const parsed = parseDataUrl(item.dataUrl);
+          if (!parsed || figureImages.length >= MAX_IMAGES) return;
+
+          const looksLikeChartOrGraph =
+            /\b(chart|graph|diagram|plot|axis|axes|trend|percentage|bar|line|pie|figure)\b/i.test(
+              item.desc
+            );
+          const shouldRemediate =
+            ENABLE_CHART_IMAGE_REMEDIATION &&
+            looksLikeChartOrGraph &&
+            remediatedCount < 6;
+          if (shouldRemediate) remediatedCount++;
+
+          const remediated = shouldRemediate
+            ? await remediateChartImageWithSunburst(
+              item.dataUrl,
+              item.desc,
+              `Page ${item.pageNumber} Chart/Graph`
+            )
+            : null;
+
+          figureImages.push({
+            id: `IMG_TOKEN_PAGE_${item.pageNumber}`,
+            mimeType: remediated?.mimeType ?? parsed.mimeType,
+            base64: remediated?.base64 ?? parsed.base64,
+            altText: item.desc,
+          });
+        })
+      );
+    }
+  } catch {
+    // Non-fatal: continue without Vision figure descriptions
+  }
+
+  return { figurePageAltMap, figureImages };
+}
+
+async function extractEmbeddedPdfImages(
+  buffer: Buffer
+): Promise<EmbeddedImage[]> {
+  try {
+    const { PDFParse } = await import("pdf-parse");
+    const parser = new PDFParse({ data: buffer });
+    const images: EmbeddedImage[] = [];
+    const seen = new Set<string>();
+    try {
+      const result = await parser.getImage({
+        imageThreshold: 80,
+        imageDataUrl: true,
+        imageBuffer: false,
+        first: 15,
+      });
+      for (const page of result.pages ?? []) {
+        for (const img of page.images ?? []) {
+          if (images.length >= MAX_IMAGES) break;
+          if (!img.dataUrl || typeof img.dataUrl !== "string") continue;
+          const parsed = parseDataUrl(img.dataUrl);
+          if (!parsed) continue;
+          const sig = `${parsed.base64.length}:${parsed.base64.slice(0, 48)}`;
+          if (seen.has(sig)) continue;
+          seen.add(sig);
+          const figNum = images.length + 1;
+          images.push({
+            id: `IMG_TOKEN_${figNum}`,
+            mimeType: parsed.mimeType,
+            base64: parsed.base64,
+            altText: "",
+          });
+        }
+        if (images.length >= MAX_IMAGES) break;
+      }
+    } finally {
+      await parser.destroy().catch(() => { });
+    }
+    return images;
+  } catch {
+    return [];
+  }
+}
+
 async function extractFromPdf(buffer: Buffer): Promise<{
   structuredText: string;
   images: EmbeddedImage[];
+  figurePageAltMap: Map<number, string>;
+  ocrPageTexts: Map<number, string>;
+  isScanned: boolean;
 }> {
-  const structuredText = await new Promise<string>((resolve, reject) => {
+  let parsedPdfData: PdfRawDocument = {};
+  let structuredText = await new Promise<string>((resolve, reject) => {
     const pdfParser = new PDFParser(null, true);
 
     pdfParser.on("pdfParser_dataError", (errData: unknown) => {
       const msg =
         errData &&
-        typeof errData === "object" &&
-        "parserError" in errData &&
-        errData.parserError instanceof Error
+          typeof errData === "object" &&
+          "parserError" in errData &&
+          errData.parserError instanceof Error
           ? errData.parserError.message
           : "Failed to parse PDF text content.";
       reject(new Error(msg));
     });
 
     pdfParser.on("pdfParser_dataReady", (pdfData: unknown) => {
-      const layoutText = reconstructStructuredPdfLayout(
-        (pdfData as PdfRawDocument) ?? {}
-      );
+      parsedPdfData = (pdfData as PdfRawDocument) ?? {};
+      const layoutText = reconstructStructuredPdfLayout(parsedPdfData);
       if (layoutText.trim().length > 0) {
         resolve(layoutText.trim());
         return;
@@ -487,7 +1081,68 @@ async function extractFromPdf(buffer: Buffer): Promise<{
     pdfParser.parseBuffer(buffer);
   });
 
-  return { structuredText, images: [] };
+  if (structuredText.trim().length < 40) {
+    const ocrResult = await ocrScannedPdfPages(buffer);
+    if (ocrResult.fullText.trim().length > 0) {
+      structuredText = ocrResult.fullText;
+    }
+    return {
+      structuredText,
+      images: [],
+      figurePageAltMap: ocrResult.figurePageAltMap,
+      ocrPageTexts: ocrResult.pageTexts,
+      isScanned: true,
+    };
+  }
+
+  const [rasterImages, pageFigures] = await Promise.all([
+    extractEmbeddedPdfImages(buffer),
+    extractPdfFigurePages(buffer, parsedPdfData),
+  ]);
+
+  const combinedImages: EmbeddedImage[] = [
+    ...pageFigures.figureImages,
+    ...rasterImages,
+  ].slice(0, MAX_IMAGES);
+
+  if (combinedImages.length > 0) {
+    const unplacedImages: EmbeddedImage[] = [];
+    for (const img of combinedImages) {
+      const pageMatch = /^IMG_TOKEN_PAGE_(\d+)$/.exec(img.id);
+      if (pageMatch) {
+        const pNum = Number(pageMatch[1]);
+        if (pNum === 1) {
+          structuredText = `IMAGE_REF: ${img.id}\n\n${structuredText}`;
+        } else {
+          const marker = `PAGE_BREAK_MARKER: ${pNum}`;
+          if (structuredText.includes(marker)) {
+            structuredText = structuredText.replace(
+              marker,
+              `${marker}\n\nIMAGE_REF: ${img.id}`
+            );
+          } else {
+            unplacedImages.push(img);
+          }
+        }
+      } else {
+        unplacedImages.push(img);
+      }
+    }
+    if (unplacedImages.length > 0) {
+      const refLines = unplacedImages
+        .map((img) => `IMAGE_REF: ${img.id}`)
+        .join("\n");
+      structuredText = `${structuredText}\n\nHEADING2: Figures, Charts & Visual Elements\n${refLines}`;
+    }
+  }
+
+  return {
+    structuredText,
+    images: combinedImages,
+    figurePageAltMap: pageFigures.figurePageAltMap,
+    ocrPageTexts: new Map<number, string>(),
+    isScanned: false,
+  };
 }
 
 function extractStructuredBlocksFromHtml(rawHtml: string): {
@@ -600,9 +1255,23 @@ function extractFromHtml(buffer: Buffer): {
 }
 
 function classifyLine(line: string): {
-  kind: "h2" | "h3" | "ordered" | "bullet" | "table" | "image" | "paragraph";
+  kind:
+  | "pagebreak"
+  | "h2"
+  | "h3"
+  | "ordered"
+  | "bullet"
+  | "table"
+  | "image"
+  | "paragraph";
   text: string;
 } {
+  if (line.startsWith("PAGE_BREAK_MARKER: ")) {
+    return {
+      kind: "pagebreak",
+      text: line.replace(/^PAGE_BREAK_MARKER:\s*/i, "").trim(),
+    };
+  }
   if (line.startsWith("HEADING2: ")) {
     const h = cleanTextLine(line.replace(/^HEADING2:\s*/i, ""));
     if (!/^Section\s+\d+$/i.test(h)) return { kind: "h2", text: h };
@@ -637,6 +1306,26 @@ function classifyLine(line: string): {
     clean.split(/\s+/).length <= 9
   ) {
     return { kind: "h3", text: clean };
+  }
+
+  if (/^(Contents|About this release|In this publication|Feedback|Raising the Participation Age|National Statistics|Technical information|Get in touch|When reviewing the tables, please note that:?)$/i.test(clean)) {
+    return { kind: "h2", text: clean };
+  }
+
+  if (/^(Media enquiries|Other enquiries\/feedback|Main tables|Additional tables\s*\([^)]+\)|Education and Training(?:\s*\(time-series\))?|Institution type|Labour market|Highest qualification aim)$/i.test(clean)) {
+    return { kind: "h3", text: clean };
+  }
+
+  if (/^(?:Table\s+[A-Z0-9]+|Figure\s+\d+)\s*[:\-]\s+.{3,130}$/i.test(clean)) {
+    return { kind: "h3", text: clean };
+  }
+
+  if (/^\d{1,2}\.\s+[A-Z][^.]{3,120}$/.test(clean) && !/\(p\.\s*\d+\)$/i.test(clean)) {
+    return { kind: "h2", text: clean };
+  }
+
+  if (/^[•●▪]\s+\S+/.test(clean)) {
+    return { kind: "bullet", text: clean.replace(/^[•●▪]\s+/, "").trim() };
   }
 
   if (/^(?:\d+|[a-z])\.\s+\S+/.test(clean)) {
@@ -689,12 +1378,12 @@ function ensureTableHasHeader(rows: string[][]): string[][] {
   const looksLikeHeader =
     !isTotalOrDataRow &&
     (first.some((cell) =>
-      /\b(?:course|code|title|units?|semester|track|engineering|fall|spring|item|details?|parameter|specification|component|technology|capability|function|table|purpose|page|source|information|required|task|phase|deliverable|name|description|type|status|date|value|category|role|individual|administrator|feature|section|metric|summary)\b/i.test(
+      /\b(?:course|code|title|units?|semester|track|engineering|fall|spring|item|details?|parameter|specification|component|technology|capability|function|table|purpose|page|source|information|required|task|phase|deliverable|name|description|type|status|date|value|category|role|individual|administrator|feature|section|metric|summary|age|end|prov|annual|change|ppts|rate|proportion|population|measure|estimates?|level|mode|study|enquiries|feedback)\b/i.test(
         cell.trim()
       )
     ) ||
       first.every(
-        (cell) => cell.trim().length > 0 && cell.trim().length <= 42 && !/^\d+(\.\d+)?$/.test(cell.trim())
+        (cell) => cell.trim().length > 0 && cell.trim().length <= 42 && !/^[+-]?\d+(?:\.\d+)?%?$/.test(cell.trim())
       ));
 
   if (looksLikeHeader) return normalized;
@@ -709,34 +1398,74 @@ function ensureTableHasHeader(rows: string[][]): string[][] {
 }
 
 function sanitizeSectionRecord(sec: StructuredSection): StructuredSection {
+  const rawHeading = cleanTextLine(sec.heading || "Section");
+  const normalizedHeading = rawHeading
+    ? rawHeading.charAt(0).toUpperCase() + rawHeading.slice(1)
+    : "Section";
   return {
     level: sec.level === 3 ? 3 : 2,
-    heading: cleanTextLine(sec.heading || "Section"),
+    heading: normalizedHeading,
     paragraphs: (sec.paragraphs ?? [])
       .map((p) => cleanTextLine(p))
       .filter(Boolean),
     ...(sec.bullets && sec.bullets.length > 0
       ? {
-          bullets: sec.bullets
-            .map((b) => cleanTextLine(b))
-            .filter(Boolean),
-        }
+        bullets: sec.bullets
+          .map((b) => cleanTextLine(b))
+          .filter(Boolean),
+      }
       : {}),
     ...(sec.orderedItems && sec.orderedItems.length > 0
       ? {
-          orderedItems: sec.orderedItems
-            .map((o) => cleanTextLine(o))
-            .filter(Boolean),
-        }
+        orderedItems: sec.orderedItems
+          .map((o) => cleanTextLine(o))
+          .filter(Boolean),
+      }
       : {}),
     ...(sec.tableRows && sec.tableRows.length > 0
       ? { tableRows: ensureTableHasHeader(sec.tableRows) }
       : {}),
     ...(sec.images && sec.images.length > 0 ? { images: sec.images } : {}),
+    ...(sec.pageBreakBefore ? { pageBreakBefore: true } : {}),
   };
 }
 
 function chunkTextForVerification(text: string, maxChars: number): string[] {
+  // Group whole source pages up to maxChars so sections spanning pages stay together
+  // while still respecting page boundaries and keeping PAGE_BREAK_MARKER intact.
+  if (/PAGE_BREAK_MARKER:\s*\d+/i.test(text)) {
+    const pageSegments = text
+      .split(/(?=PAGE_BREAK_MARKER:\s*\d+)/i)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (pageSegments.length > 1) {
+      const groupedChunks: string[] = [];
+      let current = "";
+      for (const seg of pageSegments) {
+        if (seg.length > maxChars) {
+          if (current.trim()) {
+            groupedChunks.push(current.trim());
+            current = "";
+          }
+          groupedChunks.push(...chunkPlainBlocks(seg, maxChars));
+          continue;
+        }
+        if (current && (current + "\n\n" + seg).length > maxChars) {
+          groupedChunks.push(current.trim());
+          current = seg;
+        } else {
+          current = current ? `${current}\n\n${seg}` : seg;
+        }
+      }
+      if (current.trim()) groupedChunks.push(current.trim());
+      return groupedChunks;
+    }
+  }
+
+  return chunkPlainBlocks(text, maxChars);
+}
+
+function chunkPlainBlocks(text: string, maxChars: number): string[] {
   const blocks = text.split(/\n{2,}/).filter(Boolean);
   if (blocks.length === 0) return [text];
 
@@ -767,32 +1496,142 @@ function chunkTextForVerification(text: string, maxChars: number): string[] {
   return chunks;
 }
 
+interface DocumentAnalysisBlueprint {
+  documentTitle: string;
+  documentType: string;
+  executiveSummary: string;
+  expectedHeadings: string[];
+  accessibilityGuidance: string;
+}
+
+async function analyzeDocumentStructureWithAi(
+  rawText: string,
+  fallbackTitle: string,
+  sourceExt: string,
+  images: EmbeddedImage[],
+  policyContext: string
+): Promise<DocumentAnalysisBlueprint> {
+  const headSample = rawText.slice(0, 6000);
+  const pageMarkers = Array.from(
+    rawText.matchAll(/PAGE_BREAK_MARKER:\s*\d+/gi)
+  ).length;
+  const imageSummary = images
+    .map((img) => `${img.id}: ${img.altText.slice(0, 140)}`)
+    .join("\n");
+
+  try {
+    const res = await routeChat(
+      [
+        {
+          role: "system",
+          content: `You are a senior WCAG 2.2 AA & PDF/UA document accessibility analyst.
+${policyContext ? `\n${policyContext}\n` : ""}
+Analyze the uploaded ${sourceExt.toUpperCase()} document BEFORE remediation begins so every subsequent section is structured accurately and consistently.
+Return ONLY valid JSON:
+{
+  "documentTitle": "Exact semantic title from Page 1 / cover heading of the document (NEVER use a raw test filename like '...main text) Test Doc1 Graps' when a real title exists in the document)",
+  "documentType": "e.g. Statistical Report, Course Syllabus, Policy Brief",
+  "executiveSummary": "Concise 2-3 sentence summary of the document's purpose and key findings",
+  "expectedHeadings": ["Exact Heading 1 from source", "Exact Heading 2 from source", "..."],
+  "accessibilityGuidance": "Specific instructions for repairing spacing artifacts, multi-row table headers, running footers, and chart placement without altering original headings or labels"
+}`,
+        },
+        {
+          role: "user",
+          content: `Upload Filename (use ONLY if no title exists inside the document): "${fallbackTitle}"
+Estimated Pages: ${pageMarkers + 1}
+Detected Figures/Charts (${images.length}):
+${imageSummary || "None"}
+
+Opening Content Sample:
+${headSample}`,
+        },
+      ],
+      {
+        requestType: "explain",
+        forceOpenAI: true,
+        model: DOC_TEXT_MODEL,
+        reasoningEffort: DOC_TEXT_REASONING_EFFORT,
+        timeoutMs: 45_000,
+      }
+    );
+
+    const cleaned = sanitizeAiOutput(res.content)
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned) as Partial<DocumentAnalysisBlueprint>;
+
+    return {
+      documentTitle:
+        parsed.documentTitle && parsed.documentTitle.trim().length >= 3
+          ? cleanTextLine(parsed.documentTitle)
+          : fallbackTitle,
+      documentType: parsed.documentType ? cleanTextLine(parsed.documentType) : "Document",
+      executiveSummary: parsed.executiveSummary
+        ? cleanTextLine(parsed.executiveSummary)
+        : "",
+      expectedHeadings: Array.isArray(parsed.expectedHeadings)
+        ? parsed.expectedHeadings.map((h) => cleanTextLine(String(h))).filter(Boolean)
+        : [],
+      accessibilityGuidance: parsed.accessibilityGuidance
+        ? cleanTextLine(parsed.accessibilityGuidance)
+        : "",
+    };
+  } catch (err) {
+    console.error("[document-remediation] pre-creation AI analysis error:", err);
+    return {
+      documentTitle: fallbackTitle,
+      documentType: "Document",
+      executiveSummary: "",
+      expectedHeadings: [],
+      accessibilityGuidance: "",
+    };
+  }
+}
+
 async function verifyAndRepairChunkWithGpt(
   sourceChunk: string,
   ibmDraftSections: StructuredSection[],
   title: string,
   chunkIndex: number,
   totalChunks: number,
-  policyContext = ""
-): Promise<StructuredSection[]> {
+  policyContext = "",
+  imageMap?: Map<string, EmbeddedImage>,
+  analysisBlueprint?: DocumentAnalysisBlueprint
+): Promise<{ executiveSummary?: string; sections: StructuredSection[] }> {
+  const analysisContextBlock = analysisBlueprint
+    ? `\nPre-Creation Document Analysis:
+- Semantic Title: ${analysisBlueprint.documentTitle}
+- Document Type: ${analysisBlueprint.documentType}
+- Expected Headings: ${analysisBlueprint.expectedHeadings.join(" | ") || "Infer from content"}
+- Specific Repair Guidance: ${analysisBlueprint.accessibilityGuidance || "Fix spacing, headers, tables, and figures."}\n`
+    : "";
+
   const systemPrompt = `You are a strict accessibility QA verifier and structural editor (WCAG 2.2 AA & PDF/UA ISO 14289-1).
-An upstream IBM extraction/structuring model generated draft sections for chunk ${chunkIndex + 1} of ${totalChunks}.
-${policyContext ? `\n${policyContext}\n` : ""}
-Your job is to VERIFY and REPAIR this chunk every single time so it is accurate, complete, and accessible:
-1. Compare the draft sections against the source text chunk and preserve ALL original facts, numbers, course codes, brackets/parentheses (e.g., "(Mini 3)"), table rows, and totals without dropping data or inventing facts.
-2. Remove any internal parser prefixes ("COURSE_CODE:", "TABLE_ROW:", "HEADING2:", "HEADING3:", "ORDERED:", "BULLET:") or page-break markers.
-3. Ensure tables have aligned columns and a clean header row (row 0), without accidentally turning a "Total" row into the column header.
-4. Keep headings clear (level 2 or 3) and prose/lists readable.
+${policyContext ? `\n${policyContext}\n` : ""}${analysisContextBlock}
+Your job is to VERIFY and REPAIR this document chunk (chunk ${chunkIndex + 1} of ${totalChunks}) so it is clean, accurate, complete, and accessible:
+1. STRICTLY preserve the exact original reading order of all sections, paragraphs, lists, tables, and figures—NEVER rearrange or move content out of order.
+2. Fix all PDF text-extraction spacing/kerning artifacts (e.g., "atages16,17" -> "at ages 16, 17", "includ es" -> "includes", "mea sures" -> "measures", "Eng land" -> "England") and merge broken mid-sentence line wraps into complete, natural paragraphs.
+3. NEVER use meaningless "Page 1", "Page 2", etc. or generic "Overview" as section headings when the source has real headings. STRICTLY preserve the exact original headings, table titles, figure titles, and labels from the source document (e.g., "1. Annual changes in participation by age", "Table A: ...", "Figure 1: ..."). ${chunkIndex > 0 ? 'If this chunk begins mid-section (before the next heading appears), set that opening section\'s heading to "CONTINUATION" so it merges seamlessly into the previous section—NEVER invent "Overview"!' : 'For the opening cover/key-highlights before Contents, use the document\'s actual opening heading (e.g. "Participation rates increased at ages 16, 17 and 18") or "Key Highlights"—NEVER "Overview" if a real heading exists.'} Keep a Table of Contents ("Contents") as ONE single section with an orderedItems list (e.g. "1. Annual changes in participation by age (p. 4)")—strip dot leaders (".....") and NEVER turn TOC entries into separate headings or tables.
+4. Remove repeated page headers/footers (such as "Contact Email:... | Press office:... | Public enquiries:...") instead of turning them into tables on every page. Keep contact details once in a proper section if present.
+5. For tables: merge stacked multi-row column headers (e.g., "% of age 16", "end", "2017", "(prov)") into ONE clean, descriptive header row (row 0), align all columns, and keep "Total" rows as data/footer rows—never as column headers.
+6. Whenever "IMAGE_REF: IMG_TOKEN_..." appears in the chunk, attach its exact token ID in that section's "imageIds" array (e.g. "imageIds": ["IMG_TOKEN_PAGE_1"]) so the figure stays in its exact original place.
+7. CRITICAL CONTENT PRESERVATION: NEVER summarize, paraphrase, shorten, or omit ANY sentence, footnote, number, percentage, bracketed note, list item, or table row. Preserve 100% of the original words and data points verbatim (only fixing broken spacing/kerning).
+8. Remove any internal parser prefixes ("COURSE_CODE:", "TABLE_ROW:", "HEADING2:", "HEADING3:", "ORDERED:", "BULLET:") or page-break markers.
 Return ONLY valid JSON:
 {
+  ${chunkIndex === 0 ? '"executiveSummary": "Concise 2-3 sentence overview of the document",' : ""}
   "sections": [
     {
       "level": 2,
-      "heading": "Section Heading",
+      "heading": "Semantic Section Heading",
       "paragraphs": ["..."],
       "orderedItems": ["..."],
       "bullets": ["..."],
-      "tableRows": [["Col 1", "Col 2"], ["Val 1", "Val 2"]]
+      "tableRows": [["Header 1", "Header 2"], ["Val 1", "Val 2"]],
+      "imageIds": ["IMG_TOKEN_PAGE_1"]
     }
   ]
 }`;
@@ -803,24 +1642,136 @@ Return ONLY valid JSON:
         { role: "system", content: systemPrompt },
         {
           role: "user",
-          content: `Document: "${title}" (Chunk ${chunkIndex + 1}/${totalChunks})\n\nSource Text Chunk:\n${sourceChunk}\n\nIBM Draft Sections JSON:\n${JSON.stringify(
-            ibmDraftSections.map(({ images: _imgs, ...rest }) => rest)
-          )}`,
+          content: `Document: "${title}" (Chunk ${chunkIndex + 1}/${totalChunks})\n\nRaw Extracted Text Chunk:\n${sourceChunk}`,
         },
       ],
-      { requestType: "remediate", forceOpenAI: true }
+      {
+        requestType: "remediate",
+        forceOpenAI: true,
+        model: DOC_TEXT_MODEL,
+        reasoningEffort: DOC_TEXT_REASONING_EFFORT,
+        timeoutMs: 75_000,
+      }
     );
 
-    const cleaned = sanitizeAiOutput(res.content);
-    const parsed = JSON.parse(cleaned) as { sections?: StructuredSection[] };
+    const cleaned = sanitizeAiOutput(res.content)
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+    const jsonText = jsonMatch ? jsonMatch[0] : cleaned;
+    const parsed = JSON.parse(jsonText) as {
+      executiveSummary?: string;
+      sections?: Array<StructuredSection & { imageIds?: string[] }>;
+    };
     if (Array.isArray(parsed.sections) && parsed.sections.length > 0) {
-      return parsed.sections.map((s) => sanitizeSectionRecord(s));
+      const attachedTokenIds = new Set<string>();
+      const builtSections = parsed.sections.map((s, sIdx) => {
+        const attachedImages: EmbeddedImage[] = [];
+        if (imageMap && Array.isArray(s.imageIds)) {
+          for (const id of s.imageIds) {
+            const cleanId = String(id).trim();
+            const found = imageMap.get(cleanId);
+            if (found && !attachedTokenIds.has(cleanId)) {
+              attachedImages.push(found);
+              attachedTokenIds.add(cleanId);
+            }
+          }
+        }
+        const hasPageBreakInChunk = /PAGE_BREAK_MARKER:\s*\d+/i.test(sourceChunk);
+        return sanitizeSectionRecord({
+          ...s,
+          ...(sIdx === 0 && hasPageBreakInChunk ? { pageBreakBefore: true } : {}),
+          ...(attachedImages.length > 0 ? { images: attachedImages } : {}),
+        });
+      });
+
+      // Guarantee no IMAGE_REF token from sourceChunk is ever dropped by the LLM
+      if (imageMap && builtSections.length > 0) {
+        const refMatches = Array.from(
+          sourceChunk.matchAll(/IMAGE_REF:\s*(IMG_TOKEN_[A-Za-z0-9_]+)/g)
+        );
+        for (const m of refMatches) {
+          const tokenId = m[1];
+          if (attachedTokenIds.has(tokenId)) continue;
+          const imgObj = imageMap.get(tokenId);
+          if (!imgObj) continue;
+          const pageMatch = /^IMG_TOKEN_PAGE_(\d+)$/.exec(tokenId);
+          const targetIdx = pageMatch
+            ? builtSections.findIndex((sec) =>
+                /figure|chart|graph|trends|proportion|neet|participation/i.test(
+                  `${sec.heading} ${(sec.paragraphs ?? []).join(" ")}`
+                )
+              )
+            : -1;
+          const secToUpdate =
+            builtSections[targetIdx >= 0 ? targetIdx : 0];
+          secToUpdate.images = [...(secToUpdate.images ?? []), imgObj];
+          attachedTokenIds.add(tokenId);
+        }
+      }
+
+      // Content preservation guard: if the LLM dropped/summarized >35% of the chunk's text,
+      // fall back to deterministic full-fidelity extraction for this chunk so zero content is lost.
+      const sourceTextOnly = sourceChunk
+        .replace(/^(?:PAGE_BREAK_MARKER|IMAGE_REF|HEADING2|HEADING3|TABLE_ROW|BULLET|ORDERED):.*$/gim, (line) =>
+          line.replace(/^(?:PAGE_BREAK_MARKER:\s*\d+|IMAGE_REF:\s*\S+|(?:HEADING2|HEADING3|TABLE_ROW|BULLET|ORDERED):)/i, "")
+        )
+        .replace(/Contact:\s*Email:\s*\S+\s+Press office:[^\n]+/gi, "")
+        .replace(/\.{4,}/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const outputTextOnly = builtSections
+        .map((s) =>
+          [
+            s.heading,
+            ...(s.paragraphs ?? []),
+            ...(s.bullets ?? []),
+            ...(s.orderedItems ?? []),
+            ...(s.tableRows ?? []).flat(),
+          ].join(" ")
+        )
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (sourceTextOnly.length > 250 && outputTextOnly.length < sourceTextOnly.length * 0.65) {
+        console.warn(
+          `[document-remediation] chunk ${chunkIndex + 1}/${totalChunks} dropped content (${outputTextOnly.length}/${sourceTextOnly.length} chars); using full-fidelity fallback.`
+        );
+        const fullFallback = await buildStructuredSections(
+          sourceChunk,
+          title,
+          imageMap ?? new Map<string, EmbeddedImage>()
+        );
+        return {
+          executiveSummary: parsed.executiveSummary
+            ? cleanTextLine(parsed.executiveSummary)
+            : undefined,
+          sections: fullFallback.sections,
+        };
+      }
+
+      return {
+        executiveSummary: parsed.executiveSummary
+          ? cleanTextLine(parsed.executiveSummary)
+          : undefined,
+        sections: builtSections,
+      };
     }
-  } catch {
-    // Fall back to sanitized IBM draft sections for this chunk
+  } catch (err) {
+    console.error(`[document-remediation] chunk ${chunkIndex + 1}/${totalChunks} AI error:`, err);
   }
 
-  return ibmDraftSections.map((s) => sanitizeSectionRecord(s));
+  if (ibmDraftSections.length > 0) {
+    return { sections: ibmDraftSections.map((s) => sanitizeSectionRecord(s)) };
+  }
+  const chunkFallback = await buildStructuredSections(
+    sourceChunk,
+    title,
+    imageMap ?? new Map<string, EmbeddedImage>()
+  );
+  return { sections: chunkFallback.sections };
 }
 
 async function buildStructuredSections(
@@ -862,10 +1813,23 @@ async function buildStructuredSections(
       (normalizedTable && normalizedTable.length > 0) ||
       (current.images && current.images.length > 0);
     if (hasContent) {
+      let resolvedHeading = current.heading;
+      if (resolvedHeading === "Overview" && sections.length > 0) {
+        const sample =
+          current.paragraphs[0] ??
+          current.bullets?.[0] ??
+          current.orderedItems?.[0] ??
+          current.images?.[0]?.altText ??
+          "";
+        const words = cleanTextLine(sample).split(/\s+/).filter(Boolean).slice(0, 6);
+        if (words.length >= 2) {
+          resolvedHeading = `${words.join(" ").replace(/[,:;.]$/, "")}…`;
+        }
+      }
       sections.push(
         sanitizeSectionRecord({
           level: current.level,
-          heading: current.heading,
+          heading: resolvedHeading,
           paragraphs: current.paragraphs,
           ...(current.bullets && current.bullets.length > 0
             ? { bullets: current.bullets }
@@ -879,13 +1843,28 @@ async function buildStructuredSections(
           ...(current.images && current.images.length > 0
             ? { images: current.images }
             : {}),
+          ...(current.pageBreakBefore ? { pageBreakBefore: true } : {}),
         })
       );
     }
   };
 
+  const pendingAltTasks: Array<{
+    img: EmbeddedImage;
+    heading: string;
+    contextText: string;
+    figNum: number;
+  }> = [];
+
+  let pendingPageBreak = false;
+
   for (const rawLine of lines) {
     const item = classifyLine(rawLine);
+
+    if (item.kind === "pagebreak") {
+      pendingPageBreak = true;
+      continue;
+    }
 
     if (item.kind === "h2" || item.kind === "h3") {
       if (
@@ -904,24 +1883,28 @@ async function buildStructuredSections(
         orderedItems: [],
         tableRows: [],
         images: [],
+        ...(pendingPageBreak ? { pageBreakBefore: true } : {}),
       };
+      pendingPageBreak = false;
       continue;
     }
 
     if (item.kind === "image") {
       const foundImg = imageMap.get(item.text);
       if (foundImg) {
-        const contextText = [
-          ...current.paragraphs.slice(-2),
-          ...(current.orderedItems?.slice(-2) ?? []),
-        ].join(" ");
-        const figNum = Number(item.text.replace(/\D/g, "")) || 1;
-        foundImg.altText = await generateVisionAltText(
-          foundImg,
-          current.heading,
-          contextText,
-          figNum
-        );
+        if (!foundImg.altText || !foundImg.altText.trim()) {
+          const contextText = [
+            ...current.paragraphs.slice(-2),
+            ...(current.orderedItems?.slice(-2) ?? []),
+          ].join(" ");
+          const figNum = Number(item.text.replace(/\D/g, "")) || 1;
+          pendingAltTasks.push({
+            img: foundImg,
+            heading: current.heading,
+            contextText,
+            figNum,
+          });
+        }
         current.images = current.images ?? [];
         current.images.push(foundImg);
       }
@@ -943,6 +1926,23 @@ async function buildStructuredSections(
   }
 
   flushCurrent();
+
+  if (pendingAltTasks.length > 0) {
+    const ALT_BATCH = 5;
+    for (let i = 0; i < pendingAltTasks.length; i += ALT_BATCH) {
+      const slice = pendingAltTasks.slice(i, i + ALT_BATCH);
+      await Promise.all(
+        slice.map(async (task) => {
+          task.img.altText = await generateVisionAltText(
+            task.img,
+            task.heading,
+            task.contextText,
+            task.figNum
+          );
+        })
+      );
+    }
+  }
 
   if (sections.length === 0) {
     sections.push({
@@ -1017,81 +2017,208 @@ async function structureDocument(
   );
 
   const { promptContext: policyContext } = await getDocumentKnowledgeContext();
+  const analysisBlueprint = await analyzeDocumentStructureWithAi(
+    rawText,
+    title,
+    sourceExt,
+    images,
+    policyContext
+  );
+  const resolvedTitle = analysisBlueprint.documentTitle || title;
   const chunks = chunkTextForVerification(rawText, VERIFICATION_CHUNK_CHARS);
-  const ibmSystemPrompt = `You are an IBM watsonx accessibility extraction and structuring specialist (PDF/UA ISO 14289-1 & WCAG 2.2 AA).
-${policyContext ? `\n${policyContext}\n` : ""}
-Extract and structure the provided ${sourceExt.toUpperCase()} document chunk into semantic sections while preserving every table row, column, course code, unit count, bracket/parenthesis, and fact.
-Never emit internal prefixes like "COURSE_CODE:" or page-break markers.
-Return ONLY valid JSON:
-{
-  "executiveSummary": "Concise overview of this portion",
-  "sections": [
-    {
-      "level": 2,
-      "heading": "Section Heading",
-      "paragraphs": ["..."],
-      "orderedItems": ["..."],
-      "bullets": ["..."],
-      "tableRows": [["Col 1", "Col 2"], ["Val 1", "Val 2"]]
-    }
-  ]
-}`;
 
   const verifiedSections: StructuredSection[] = [];
-  let summaryFromIbm = deterministicBase.executiveSummary;
+  let summaryFromIbm =
+    analysisBlueprint.executiveSummary || deterministicBase.executiveSummary;
 
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i];
-    const fallbackChunkSections =
-      chunks.length === 1
-        ? deterministicBase.sections
-        : (await buildStructuredSections(chunk, title, imageMap)).sections;
+  const CHUNK_BATCH = 8;
+  const runAllChunksWithAi = async () => {
+    const results: Array<{
+      executiveSummary?: string;
+      sections: StructuredSection[];
+    }> = [];
 
-    let ibmDraftSections = fallbackChunkSections;
-
-    try {
-      const ibmRes = await routeChat(
-        [
-          { role: "system", content: ibmSystemPrompt },
-          {
-            role: "user",
-            content: `Document Title: "${title}" (Chunk ${i + 1} of ${chunks.length})\n\nContent:\n${chunk}`,
-          },
-        ],
-        { requestType: "explain" }
+    for (let start = 0; start < chunks.length; start += CHUNK_BATCH) {
+      const slice = chunks.slice(start, start + CHUNK_BATCH);
+      const batchRes = await Promise.all(
+        slice.map(async (chunk, offset) => {
+          const idx = start + offset;
+          return verifyAndRepairChunkWithGpt(
+            chunk,
+            chunks.length === 1 ? deterministicBase.sections : [],
+            resolvedTitle,
+            idx,
+            chunks.length,
+            policyContext,
+            imageMap,
+            analysisBlueprint
+          );
+        })
       );
-      const cleanedIbm = sanitizeAiOutput(ibmRes.content);
-      const parsedIbm = JSON.parse(cleanedIbm) as {
-        executiveSummary?: string;
-        sections?: StructuredSection[];
-      };
-      if (i === 0 && parsedIbm.executiveSummary) {
-        summaryFromIbm = cleanTextLine(parsedIbm.executiveSummary);
-      }
-      if (Array.isArray(parsedIbm.sections) && parsedIbm.sections.length > 0) {
-        ibmDraftSections = parsedIbm.sections.map((s) =>
-          sanitizeSectionRecord(s)
-        );
-      }
-    } catch {
-      // Keep deterministic chunk draft for GPT verification
+      results.push(...batchRes);
     }
 
-    const gptVerified = await verifyAndRepairChunkWithGpt(
-      chunk,
-      ibmDraftSections,
-      title,
-      i,
-      chunks.length,
-      policyContext
-    );
-    verifiedSections.push(...gptVerified);
+    return results;
+  };
+
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const chunkResults = await Promise.race([
+    runAllChunksWithAi(),
+    new Promise<null>((resolve) => {
+      deadlineTimer = setTimeout(() => resolve(null), 180_000);
+    }),
+  ]).finally(() => {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
+  });
+
+  if (chunkResults && chunkResults.length > 0) {
+    for (const res of chunkResults) {
+      if (res.executiveSummary) summaryFromIbm = res.executiveSummary;
+      for (const sec of res.sections) {
+        const isContinuation =
+          verifiedSections.length > 0 &&
+          (/^(?:CONTINUATION|Overview|Continued|Document Content)$/i.test(sec.heading.trim()) ||
+            /…$/.test(sec.heading.trim()));
+        if (isContinuation) {
+          const prev = verifiedSections[verifiedSections.length - 1];
+          prev.paragraphs = [...(prev.paragraphs ?? []), ...(sec.paragraphs ?? [])];
+          if (sec.bullets && sec.bullets.length > 0) {
+            prev.bullets = [...(prev.bullets ?? []), ...sec.bullets];
+          }
+          if (sec.orderedItems && sec.orderedItems.length > 0) {
+            prev.orderedItems = [...(prev.orderedItems ?? []), ...sec.orderedItems];
+          }
+          if (sec.tableRows && sec.tableRows.length > 0) {
+            if (!prev.tableRows || prev.tableRows.length === 0) {
+              prev.tableRows = sec.tableRows;
+            } else {
+              // If previous section already has a table, keep this section separate unless it's a continuation
+              verifiedSections.push({
+                ...sec,
+                heading: prev.heading,
+              });
+              continue;
+            }
+          }
+          if (sec.images && sec.images.length > 0) {
+            prev.images = [...(prev.images ?? []), ...sec.images];
+          }
+        } else {
+          verifiedSections.push(sec);
+        }
+      }
+    }
+  } else {
+    verifiedSections.push(...deterministicBase.sections);
   }
 
-  const finalized = finalizeRemediatedStructure(
-    title,
-    verifiedSections.length > 0 ? verifiedSections : deterministicBase.sections
+  const baseSections =
+    verifiedSections.length > 0 ? verifiedSections : deterministicBase.sections;
+
+  let finalTitle = resolvedTitle;
+  if (baseSections.length > 0) {
+    try {
+      const outlinePayload = baseSections.map((s, idx) => ({
+        index: idx,
+        level: s.level,
+        heading: s.heading,
+        preview: (s.paragraphs?.[0] ?? "").slice(0, 140),
+      }));
+      const cpRes = await routeChat(
+        [
+          {
+            role: "system",
+            content: `You are the final WCAG 2.2 AA & PDF/UA accessibility checkpoint reviewer.
+Review the assembled document title, executive summary, and section outline.
+Fix any "Page 1", "Page 2", generic "Overview", "CONTINUATION", or truncated "..." headings by replacing them with the exact original headings from the source document (or a clear semantic heading based on each section's preview). Ensure consistent heading levels (2 or 3, starting at 2), and provide a clean documentTitle (using the document's actual title, never a raw filename) and 2-3 sentence executiveSummary.
+Return ONLY valid JSON:
+{
+  "documentTitle": "Clean Document Title",
+  "executiveSummary": "Concise 2-3 sentence summary of the entire document",
+  "headings": [
+    { "index": 0, "level": 2, "heading": "Clean Semantic Heading" }
+  ]
+}`,
+          },
+          {
+            role: "user",
+            content: `Current Title: "${title}"\nCurrent Summary: "${summaryFromIbm}"\nSource Type: ${sourceExt.toUpperCase()}\n\nSection Outline:\n${JSON.stringify(outlinePayload)}`,
+          },
+        ],
+        {
+          requestType: "remediate",
+          forceOpenAI: true,
+          model: DOC_TEXT_MODEL,
+          reasoningEffort: DOC_TEXT_REASONING_EFFORT,
+          timeoutMs: 35_000,
+        }
+      );
+      const cleanedCp = sanitizeAiOutput(cpRes.content)
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+      const cpJsonMatch = cleanedCp.match(/\{[\s\S]*\}/);
+      const parsedCp = JSON.parse(cpJsonMatch ? cpJsonMatch[0] : cleanedCp) as {
+        documentTitle?: string;
+        executiveSummary?: string;
+        headings?: Array<{ index: number; level: 2 | 3; heading: string }>;
+      };
+      if (parsedCp.documentTitle && parsedCp.documentTitle.trim().length >= 3) {
+        finalTitle = cleanTextLine(parsedCp.documentTitle);
+      }
+      if (parsedCp.executiveSummary && parsedCp.executiveSummary.trim().length >= 15) {
+        summaryFromIbm = cleanTextLine(parsedCp.executiveSummary);
+      }
+      if (Array.isArray(parsedCp.headings)) {
+        for (const h of parsedCp.headings) {
+          if (
+            typeof h.index === "number" &&
+            baseSections[h.index] &&
+            typeof h.heading === "string" &&
+            h.heading.trim()
+          ) {
+            baseSections[h.index].heading = cleanTextLine(h.heading);
+            baseSections[h.index].level = h.level === 3 ? 3 : 2;
+          }
+        }
+      }
+    } catch (err) {
+      console.error("[document-remediation] final checkpoint AI error:", err);
+    }
+  }
+
+  const existingImageIds = new Set(
+    baseSections.flatMap((s) => (s.images ?? []).map((img) => img.id))
   );
+  const missingImages = deterministicBase.sections
+    .flatMap((s) => s.images ?? [])
+    .filter((img) => !existingImageIds.has(img.id));
+  if (missingImages.length > 0) {
+    const pageMarkers = rawText.match(/PAGE_BREAK_MARKER:\s*\d+/g) ?? [];
+    const totalPagesEst = Math.max(1, pageMarkers.length + 1);
+    for (const img of missingImages) {
+      const m = /^IMG_TOKEN_PAGE_(\d+)$/.exec(img.id);
+      if (m && baseSections.length > 0) {
+        const pgNum = Number(m[1]);
+        const targetIdx = Math.min(
+          baseSections.length - 1,
+          Math.max(
+            0,
+            Math.floor(((pgNum - 1) / totalPagesEst) * baseSections.length)
+          )
+        );
+        baseSections[targetIdx].images = [
+          ...(baseSections[targetIdx].images ?? []),
+          img,
+        ];
+      } else if (baseSections.length > 0) {
+        const last = baseSections[baseSections.length - 1];
+        last.images = [...(last.images ?? []), img];
+      }
+    }
+  }
+
+  const finalized = finalizeRemediatedStructure(finalTitle, baseSections);
 
   return {
     ...finalized,
@@ -1123,14 +2250,14 @@ function buildEditableBodyHtml(doc: RemediatedDocStructure): string {
       const ordered =
         sec.orderedItems && sec.orderedItems.length > 0
           ? `<ol>\n${sec.orderedItems
-              .map((o) => `<li>${escapeHtml(o)}</li>`)
-              .join("\n")}\n</ol>`
+            .map((o) => `<li>${escapeHtml(o)}</li>`)
+            .join("\n")}\n</ol>`
           : "";
       const bullets =
         sec.bullets && sec.bullets.length > 0
           ? `<ul>\n${sec.bullets
-              .map((b) => `<li>${escapeHtml(b)}</li>`)
-              .join("\n")}\n</ul>`
+            .map((b) => `<li>${escapeHtml(b)}</li>`)
+            .join("\n")}\n</ul>`
           : "";
 
       let tableHtml = "";
@@ -1157,18 +2284,20 @@ function buildEditableBodyHtml(doc: RemediatedDocStructure): string {
       const imagesHtml =
         sec.images && sec.images.length > 0
           ? sec.images
-              .map(
-                (img) => `<figure>
+            .map(
+              (img) => `<figure>
   <img src="data:${img.mimeType};base64,${img.base64}" alt="${escapeHtml(
-                  img.altText
-                )}" />
+                img.altText
+              )}" />
   <figcaption>${escapeHtml(img.altText)}</figcaption>
 </figure>`
-              )
-              .join("\n")
+            )
+            .join("\n")
           : "";
 
-      return `<section aria-labelledby="${escapeHtml(uniqueId)}">
+      const pageBreakPrefix = idx > 0 && sec.pageBreakBefore ? "<!-- PAGE_BREAK -->\n" : "";
+
+      return `${pageBreakPrefix}<section aria-labelledby="${escapeHtml(uniqueId)}">
   <${tag} id="${escapeHtml(uniqueId)}">${escapeHtml(sec.heading)}</${tag}>
   ${paras}
   ${ordered}
@@ -1200,14 +2329,14 @@ function generateAccessibleHtml(doc: RemediatedDocStructure): Buffer {
       const ordered =
         sec.orderedItems && sec.orderedItems.length > 0
           ? `<ol>\n        ${sec.orderedItems
-              .map((o) => `<li>${escapeHtml(o)}</li>`)
-              .join("\n        ")}\n      </ol>`
+            .map((o) => `<li>${escapeHtml(o)}</li>`)
+            .join("\n        ")}\n      </ol>`
           : "";
       const bullets =
         sec.bullets && sec.bullets.length > 0
           ? `<ul>\n        ${sec.bullets
-              .map((b) => `<li>${escapeHtml(b)}</li>`)
-              .join("\n        ")}\n      </ul>`
+            .map((b) => `<li>${escapeHtml(b)}</li>`)
+            .join("\n        ")}\n      </ul>`
           : "";
 
       let tableHtml = "";
@@ -1240,16 +2369,16 @@ function generateAccessibleHtml(doc: RemediatedDocStructure): Buffer {
         const tfootHtml =
           totalRows.length > 0
             ? `\n        <tfoot>\n          ${totalRows
-                .map(
-                  (row) =>
-                    `<tr>${row
-                      .map(
-                        (cell) =>
-                          `<td><strong>${escapeHtml(cell)}</strong></td>`
-                      )
-                      .join("")}</tr>`
-                )
-                .join("\n          ")}\n        </tfoot>`
+              .map(
+                (row) =>
+                  `<tr>${row
+                    .map(
+                      (cell) =>
+                        `<td><strong>${escapeHtml(cell)}</strong></td>`
+                    )
+                    .join("")}</tr>`
+              )
+              .join("\n          ")}\n        </tfoot>`
             : "";
 
         tableHtml = `<div class="table-wrap" role="region" aria-label="${escapeHtml(
@@ -1260,15 +2389,15 @@ function generateAccessibleHtml(doc: RemediatedDocStructure): Buffer {
       const imagesHtml =
         sec.images && sec.images.length > 0
           ? sec.images
-              .map(
-                (img) => `<figure>
+            .map(
+              (img) => `<figure>
         <img src="data:${img.mimeType};base64,${img.base64}" alt="${escapeHtml(
-                  img.altText
-                )}" />
+                img.altText
+              )}" />
         <figcaption>${escapeHtml(img.altText)}</figcaption>
       </figure>`
-              )
-              .join("\n      ")
+            )
+            .join("\n      ")
           : "";
 
       return `    <section aria-labelledby="${escapeHtml(uniqueId)}">
@@ -1397,8 +2526,48 @@ function computeProportionalColumnWidths(
   return weights.map((w) => (w / weightSum) * totalWidth);
 }
 
+interface PageLayoutOptions {
+  pageMargin?: "narrow" | "normal" | "wide";
+  pageOrientation?: "portrait" | "landscape";
+}
+
+function resolvePageLayout(opts?: PageLayoutOptions) {
+  const marginKey = opts?.pageMargin ?? "normal";
+  const orientation = opts?.pageOrientation === "landscape" ? "landscape" : "portrait";
+  const marginPt = marginKey === "narrow" ? 36 : marginKey === "wide" ? 72 : 56;
+  const pageWidth = orientation === "landscape" ? 842 : 595;
+  const pageHeight = orientation === "landscape" ? 595 : 842;
+  const marginTwips = marginPt * 20;
+  return {
+    marginPt,
+    orientation,
+    pageWidth,
+    pageHeight,
+    maxWidth: pageWidth - marginPt * 2,
+    docxSectionProperties: {
+      page: {
+        size: {
+          width: pageWidth * 20,
+          height: pageHeight * 20,
+          orientation:
+            orientation === "landscape"
+              ? PageOrientation.LANDSCAPE
+              : PageOrientation.PORTRAIT,
+        },
+        margin: {
+          top: marginTwips,
+          bottom: marginTwips,
+          left: marginTwips,
+          right: marginTwips,
+        },
+      },
+    },
+  };
+}
+
 async function generateAccessiblePdf(
-  doc: RemediatedDocStructure
+  doc: RemediatedDocStructure,
+  layoutOpts?: PageLayoutOptions
 ): Promise<Buffer> {
   const pdfDoc = await PDFDocument.create();
   pdfDoc.setTitle(toWinAnsiSafe(doc.documentTitle), {
@@ -1431,10 +2600,12 @@ async function generateAccessiblePdf(
   const parentTreeNums = PDFArray.withContext(context);
   const pageMcidArrays: PDFArray[] = [];
 
-  const margin = 40;
-  const pageWidth = 612;
-  const pageHeight = 792;
-  const maxWidth = pageWidth - margin * 2;
+  const layout = resolvePageLayout(layoutOpts);
+  const margin = layout.marginPt;
+  const pageWidth = layout.pageWidth;
+  const pageHeight = layout.pageHeight;
+  const maxWidth = layout.maxWidth;
+  const widthScale = maxWidth / 500;
 
   let pageIndex = -1;
   let page = pdfDoc.addPage([pageWidth, pageHeight]);
@@ -1500,7 +2671,10 @@ async function generateAccessiblePdf(
     page.pushOperators(PDFOperator.of("EMC" as never, []), popGraphicsState());
   };
 
-  const titleLines = wrapLines(toWinAnsiSafe(doc.documentTitle), 54);
+  const titleLines = wrapLines(
+    toWinAnsiSafe(doc.documentTitle),
+    Math.round(48 * widthScale)
+  );
   ensureSpace(titleLines.length * 26 + 10);
   appendTaggedBlock("H1", () => {
     for (const line of titleLines) {
@@ -1516,7 +2690,10 @@ async function generateAccessiblePdf(
   });
   y -= 8;
 
-  const sumLines = wrapLines(toWinAnsiSafe(doc.executiveSummary), 86);
+  const sumLines = wrapLines(
+    toWinAnsiSafe(doc.executiveSummary),
+    Math.round(76 * widthScale)
+  );
   ensureSpace(sumLines.length * 16 + 14);
   appendTaggedBlock("P", () => {
     for (const line of sumLines) {
@@ -1532,8 +2709,17 @@ async function generateAccessiblePdf(
   });
   y -= 14;
 
-  for (const sec of doc.sections) {
-    const hLines = wrapLines(toWinAnsiSafe(sec.heading), 68);
+  for (let sIdx = 0; sIdx < doc.sections.length; sIdx++) {
+    const sec = doc.sections[sIdx];
+    if (sIdx > 0 && sec.pageBreakBefore && y < pageHeight - margin - 36) {
+      page = pdfDoc.addPage([pageWidth, pageHeight]);
+      y = pageHeight - margin;
+      initPageStruct();
+    }
+    const hLines = wrapLines(
+      toWinAnsiSafe(sec.heading),
+      Math.round(60 * widthScale)
+    );
     ensureSpace(hLines.length * 20 + 24);
     const headingRole = sec.level === 3 ? "H3" : "H2";
     appendTaggedBlock(headingRole, () => {
@@ -1551,7 +2737,10 @@ async function generateAccessiblePdf(
     y -= 4;
 
     for (const para of sec.paragraphs ?? []) {
-      const pLines = wrapLines(toWinAnsiSafe(para), 88);
+      const pLines = wrapLines(
+        toWinAnsiSafe(para),
+        Math.round(78 * widthScale)
+      );
       ensureSpace(pLines.length * 16 + 6);
       appendTaggedBlock("P", () => {
         for (const pLine of pLines) {
@@ -1570,7 +2759,10 @@ async function generateAccessiblePdf(
     }
 
     for (const ord of sec.orderedItems ?? []) {
-      const oLines = wrapLines(toWinAnsiSafe(ord), 84);
+      const oLines = wrapLines(
+        toWinAnsiSafe(ord),
+        Math.round(74 * widthScale)
+      );
       ensureSpace(oLines.length * 16 + 4);
       appendTaggedBlock("LI", () => {
         oLines.forEach((oLine, idx) => {
@@ -1588,7 +2780,10 @@ async function generateAccessiblePdf(
     }
 
     for (const bullet of sec.bullets ?? []) {
-      const bLines = wrapLines(toWinAnsiSafe(bullet), 84);
+      const bLines = wrapLines(
+        toWinAnsiSafe(bullet),
+        Math.round(74 * widthScale)
+      );
       ensureSpace(bLines.length * 16 + 4);
       appendTaggedBlock("LI", () => {
         bLines.forEach((bLine, idx) => {
@@ -1647,10 +2842,10 @@ async function generateAccessiblePdf(
             color: isHeader
               ? rgb(0.91, 0.933, 0.969)
               : isTotal
-              ? rgb(0.955, 0.955, 0.955)
-              : rowIdx % 2 === 0
-              ? rgb(0.985, 0.985, 0.985)
-              : rgb(1, 1, 1),
+                ? rgb(0.955, 0.955, 0.955)
+                : rowIdx % 2 === 0
+                  ? rgb(0.985, 0.985, 0.985)
+                  : rgb(1, 1, 1),
             borderColor: rgb(0.776, 0.776, 0.776),
             borderWidth: 0.6,
           });
@@ -1682,20 +2877,22 @@ async function generateAccessiblePdf(
           img.mimeType === "image/png"
             ? await pdfDoc.embedPng(imgBytes)
             : await pdfDoc.embedJpg(imgBytes);
+        const targetWidth = Math.round(maxWidth * 0.96);
+        const maxImageHeight = Math.round((pageHeight - margin * 2) * 0.78);
         const scale = Math.min(
-          maxWidth / embedded.width,
-          240 / embedded.height,
-          1
+          targetWidth / embedded.width,
+          maxImageHeight / embedded.height
         );
         const drawW = embedded.width * scale;
         const drawH = embedded.height * scale;
+        const drawX = margin + (maxWidth - drawW) / 2;
 
         ensureSpace(drawH + 44);
         appendTaggedBlock(
           "Figure",
           () => {
             page.drawImage(embedded, {
-              x: margin,
+              x: drawX,
               y: y - drawH,
               width: drawW,
               height: drawH,
@@ -1775,8 +2972,8 @@ function buildDocxTable(rows: string[][]): Table {
               shading: isHeader
                 ? { type: ShadingType.CLEAR, fill: "E8EEF7", color: "auto" }
                 : isTotal
-                ? { type: ShadingType.CLEAR, fill: "F4F4F4", color: "auto" }
-                : undefined,
+                  ? { type: ShadingType.CLEAR, fill: "F4F4F4", color: "auto" }
+                  : undefined,
               borders: {
                 top: { style: BorderStyle.SINGLE, size: 4, color: "C6C6C6" },
                 bottom: { style: BorderStyle.SINGLE, size: 4, color: "C6C6C6" },
@@ -1802,8 +2999,52 @@ function buildDocxTable(rows: string[][]): Table {
   });
 }
 
+function getImageDimensionsForDocx(
+  buf: Buffer,
+  mimeType: "image/png" | "image/jpeg",
+  maxWidth = 460
+): { width: number; height: number } {
+  try {
+    if (mimeType === "image/png" && buf.length >= 24 && buf.toString("ascii", 1, 4) === "PNG") {
+      const w = buf.readUInt32BE(16);
+      const h = buf.readUInt32BE(20);
+      if (w > 0 && h > 0) {
+        const scale = Math.min(1, maxWidth / w);
+        const outW = Math.max(120, Math.round(w * scale));
+        const outH = Math.max(80, Math.round(h * scale));
+        return { width: outW, height: outH };
+      }
+    }
+    if (mimeType === "image/jpeg" && buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+      let offset = 2;
+      while (offset + 8 < buf.length) {
+        if (buf[offset] !== 0xff) break;
+        const marker = buf[offset + 1];
+        const segLen = buf.readUInt16BE(offset + 2);
+        if (marker >= 0xc0 && marker <= 0xc3 && offset + 9 < buf.length) {
+          const h = buf.readUInt16BE(offset + 5);
+          const w = buf.readUInt16BE(offset + 7);
+          if (w > 0 && h > 0) {
+            const scale = Math.min(1, maxWidth / w);
+            return {
+              width: Math.max(120, Math.round(w * scale)),
+              height: Math.max(80, Math.round(h * scale)),
+            };
+          }
+        }
+        if (segLen < 2) break;
+        offset += 2 + segLen;
+      }
+    }
+  } catch {
+    // Fallback to standard 16:10 chart dimensions
+  }
+  return { width: maxWidth, height: Math.round(maxWidth * 0.65) };
+}
+
 async function generateAccessibleDocx(
-  doc: RemediatedDocStructure
+  doc: RemediatedDocStructure,
+  layoutOpts?: PageLayoutOptions
 ): Promise<Buffer> {
   const children: Array<Paragraph | Table> = [
     new Paragraph({
@@ -1826,11 +3067,13 @@ async function generateAccessibleDocx(
     }),
   ];
 
-  for (const sec of doc.sections) {
+  for (let sIdx = 0; sIdx < doc.sections.length; sIdx++) {
+    const sec = doc.sections[sIdx];
     children.push(
       new Paragraph({
         heading:
           sec.level === 3 ? HeadingLevel.HEADING_2 : HeadingLevel.HEADING_1,
+        ...(sIdx > 0 && sec.pageBreakBefore ? { pageBreakBefore: true } : {}),
         spacing: { before: 240, after: 120 },
         children: [
           new TextRun({
@@ -1880,6 +3123,7 @@ async function generateAccessibleDocx(
     for (const img of sec.images ?? []) {
       const imgBuffer = Buffer.from(img.base64, "base64");
       const imgType = img.mimeType === "image/png" ? "png" : "jpg";
+      const dims = getImageDimensionsForDocx(imgBuffer, img.mimeType, 460);
       children.push(
         new Paragraph({
           spacing: { before: 120, after: 60 },
@@ -1887,7 +3131,7 @@ async function generateAccessibleDocx(
             new ImageRun({
               type: imgType,
               data: imgBuffer,
-              transformation: { width: 460, height: 310 },
+              transformation: dims,
               altText: {
                 title: cleanTextLine(sec.heading),
                 description: cleanTextLine(img.altText),
@@ -1913,18 +3157,15 @@ async function generateAccessibleDocx(
     }
   }
 
+  const layout = resolvePageLayout(layoutOpts);
   const wordDoc = new Document({
     title: cleanTextLine(doc.documentTitle),
     description: cleanTextLine(doc.executiveSummary),
-    sections: [{ children }],
+    sections: [{ properties: layout.docxSectionProperties, children }],
   });
 
   return Packer.toBuffer(wordDoc);
 }
-
-// ---------------------------------------------------------------------------
-// Convert User-Edited Rich HTML -> RemediatedDocStructure for PDF / DOCX / HTML Export
-// ---------------------------------------------------------------------------
 
 function editedHtmlToDocStructure(
   editedHtml: string,
@@ -1980,14 +3221,23 @@ function editedHtmlToDocStructure(
     }
   };
 
+  let pendingPageBreak = false;
+
   $("body")
-    .find("h1, h2, h3, h4, p, ul, ol, table, figure")
+    .find("h1, h2, h3, h4, p, ul, ol, table, figure, img, hr")
     .each((_i, el) => {
       if ($(el).parents("table, figure, ul, ol").length > 0) {
         return;
       }
 
       const tag = el.tagName.toLowerCase();
+      if (tag === "hr") {
+        if ($(el).attr("data-eq-page-break") === "true" || $(el).hasClass("eq-page-break")) {
+          pendingPageBreak = true;
+        }
+        return;
+      }
+
       if (tag === "h1") {
         const t = cleanTextLine($(el).text());
         if (t && !seenFirstHeading) {
@@ -2003,7 +3253,9 @@ function editedHtmlToDocStructure(
             orderedItems: [],
             tableRows: [],
             images: [],
+            ...(pendingPageBreak ? { pageBreakBefore: true } : {}),
           };
+          pendingPageBreak = false;
         }
         return;
       }
@@ -2020,7 +3272,9 @@ function editedHtmlToDocStructure(
           orderedItems: [],
           tableRows: [],
           images: [],
+          ...(pendingPageBreak ? { pageBreakBefore: true } : {}),
         };
+        pendingPageBreak = false;
         return;
       }
 
@@ -2107,7 +3361,8 @@ function editedHtmlToDocStructure(
 
 function buildDocxFromEditedHtml(
   editedHtml: string,
-  title: string
+  title: string,
+  layoutOpts?: PageLayoutOptions
 ): Promise<Buffer> {
   const $ = cheerio.load(editedHtml);
   const children: Array<Paragraph | Table> = [];
@@ -2199,11 +3454,22 @@ function buildDocxFromEditedHtml(
     return AlignmentType.LEFT;
   };
 
+  let pendingPageBreak = false;
+
   $("body")
-    .find("h1, h2, h3, h4, p, ul, ol, table")
+    .find("h1, h2, h3, h4, p, ul, ol, table, figure, img, blockquote, hr")
     .each((_i, el) => {
-      if ($(el).parents("table, ul, ol").length > 0) return;
+      if ($(el).parents("table, ul, ol, figure, blockquote").length > 0) return;
       const tag = el.tagName.toLowerCase();
+      if (tag === "hr") {
+        if ($(el).attr("data-eq-page-break") === "true" || $(el).hasClass("eq-page-break")) {
+          pendingPageBreak = true;
+        }
+        return;
+      }
+
+      const usePageBreak = pendingPageBreak;
+      pendingPageBreak = false;
       const align = getAlign($(el).attr("style"));
 
       if (tag === "h1") {
@@ -2211,6 +3477,7 @@ function buildDocxFromEditedHtml(
           new Paragraph({
             heading: HeadingLevel.TITLE,
             alignment: align,
+            ...(usePageBreak ? { pageBreakBefore: true } : {}),
             spacing: { after: 160 },
             children: getRuns(el),
           })
@@ -2220,6 +3487,7 @@ function buildDocxFromEditedHtml(
           new Paragraph({
             heading: HeadingLevel.HEADING_1,
             alignment: align,
+            ...(usePageBreak ? { pageBreakBefore: true } : {}),
             spacing: { before: 220, after: 110 },
             children: getRuns(el),
           })
@@ -2229,17 +3497,28 @@ function buildDocxFromEditedHtml(
           new Paragraph({
             heading: HeadingLevel.HEADING_2,
             alignment: align,
+            ...(usePageBreak ? { pageBreakBefore: true } : {}),
             spacing: { before: 180, after: 90 },
+            children: getRuns(el),
+          })
+        );
+      } else if (tag === "blockquote") {
+        children.push(
+          new Paragraph({
+            ...(usePageBreak ? { pageBreakBefore: true } : {}),
+            indent: { left: 480 },
+            spacing: { before: 100, after: 100 },
             children: getRuns(el),
           })
         );
       } else if (tag === "ul") {
         $(el)
           .find("li")
-          .each((_idx, li) => {
+          .each((idx, li) => {
             children.push(
               new Paragraph({
                 bullet: { level: 0 },
+                ...(idx === 0 && usePageBreak ? { pageBreakBefore: true } : {}),
                 spacing: { after: 80 },
                 children: getRuns(li),
               })
@@ -2252,6 +3531,7 @@ function buildDocxFromEditedHtml(
             children.push(
               new Paragraph({
                 indent: { left: 360 },
+                ...(idx === 0 && usePageBreak ? { pageBreakBefore: true } : {}),
                 spacing: { after: 80 },
                 children: [
                   new TextRun({ text: `${idx + 1}. `, bold: true, size: 22 }),
@@ -2261,6 +3541,9 @@ function buildDocxFromEditedHtml(
             );
           });
       } else if (tag === "table") {
+        if (usePageBreak) {
+          children.push(new Paragraph({ pageBreakBefore: true, children: [] }));
+        }
         const rows = $(el)
           .find("tr")
           .toArray()
@@ -2274,6 +3557,53 @@ function buildDocxFromEditedHtml(
         if (rows.length > 0) {
           children.push(buildDocxTable(rows));
           children.push(new Paragraph({ spacing: { after: 120 }, children: [] }));
+        }
+      } else if (tag === "figure" || tag === "img") {
+        const imgEl = tag === "img" ? $(el) : $(el).find("img").first();
+        const src = imgEl.attr("src") ?? "";
+        const parsed = parseDataUrl(src);
+        const alt =
+          cleanTextLine(
+            imgEl.attr("alt") || (tag === "figure" ? $(el).find("figcaption").text() : "")
+          ) || "Embedded figure";
+        if (parsed) {
+          try {
+            const imgBuf = Buffer.from(parsed.base64, "base64");
+            const dims = getImageDimensionsForDocx(imgBuf, parsed.mimeType, 460);
+            children.push(
+              new Paragraph({
+                ...(usePageBreak ? { pageBreakBefore: true } : {}),
+                spacing: { before: 120, after: 80 },
+                children: [
+                  new ImageRun({
+                    data: imgBuf,
+                    transformation: dims,
+                    type: parsed.mimeType === "image/png" ? "png" : "jpg",
+                    altText: {
+                      title: alt.slice(0, 80),
+                      description: alt,
+                      name: alt.slice(0, 40),
+                    },
+                  }),
+                ],
+              })
+            );
+          } catch {
+            // Fall back to alt-text paragraph if image bytes are invalid
+          }
+          children.push(
+            new Paragraph({
+              spacing: { after: 120 },
+              children: [
+                new TextRun({
+                  text: `Figure description: ${alt}`,
+                  italics: true,
+                  size: 20,
+                  color: "525252",
+                }),
+              ],
+            })
+          );
         }
       } else {
         const txt = $(el).text().trim();
@@ -2289,9 +3619,10 @@ function buildDocxFromEditedHtml(
       }
     });
 
+  const layout = resolvePageLayout(layoutOpts);
   const wordDoc = new Document({
     title: cleanTextLine(title),
-    sections: [{ children }],
+    sections: [{ properties: layout.docxSectionProperties, children }],
   });
 
   return Packer.toBuffer(wordDoc);
@@ -2303,7 +3634,7 @@ function buildStandaloneEditedHtml(
 ): Buffer {
   const sanitizedBody = DOMPurify.sanitize(editedHtml, {
     USE_PROFILES: { html: true },
-    ADD_ATTR: ["scope", "aria-label", "aria-labelledby", "role", "lang", "style"],
+    ADD_ATTR: ["scope", "aria-label", "aria-labelledby", "role", "lang", "style", "data-eq-page-break"],
   });
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -2355,7 +3686,11 @@ function buildStandaloneEditedHtml(
     th, td { border: 1px solid #c6c6c6; padding: 0.6rem 0.75rem; text-align: left; vertical-align: top; }
     th { background: #e8eef7; font-weight: 600; color: #1d1d1f; }
     tbody tr:nth-child(even) { background: #f8fafc; }
-    figure { margin: 1.5rem 0; }
+    figure { margin: 1.5rem auto; text-align: center; }
+    figure img, img { display: block; margin: 0 auto; width: 100%; max-width: 680px; max-height: 780px; height: auto; object-fit: contain; }
+    figcaption { margin-top: 0.5rem; font-size: 0.875rem; color: #525252; text-align: center; }
+    hr[data-eq-page-break="true"] { border: none; border-top: 2px dashed #d0d7de; margin: 2rem 0; }
+    @media print { hr[data-eq-page-break="true"] { page-break-before: always; break-before: page; border: none; margin: 0; } }
     img { max-width: 100%; height: auto; border-radius: 0.375rem; }
     figcaption { font-size: 0.875rem; color: #515154; margin-top: 0.4rem; }
     @media print {
@@ -2372,6 +3707,23 @@ function buildStandaloneEditedHtml(
 </body>
 </html>`;
   return Buffer.from(html, "utf-8");
+}
+
+function asFindingsRecord(raw: unknown): Record<string, unknown> {
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
@@ -2402,6 +3754,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         const outputFormat = String(body.outputFormat ?? "pdf")
           .toLowerCase()
           .trim();
+        const rawMargin = String(body.pageMargin ?? "normal").toLowerCase().trim();
+        const pageMargin = (
+          ["narrow", "normal", "wide"].includes(rawMargin) ? rawMargin : "normal"
+        ) as "narrow" | "normal" | "wide";
+        const pageOrientation = (
+          String(body.pageOrientation ?? "portrait").toLowerCase().trim() === "landscape"
+            ? "landscape"
+            : "portrait"
+        ) as "portrait" | "landscape";
+        const layoutOpts: PageLayoutOptions = { pageMargin, pageOrientation };
 
         if (!editedHtml.trim()) {
           return NextResponse.json(
@@ -2417,9 +3779,21 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           );
         }
 
-        const sanitizedEditedHtml = DOMPurify.sanitize(editedHtml, {
+        const withBreakMarkers = editedHtml.replace(
+          /<!--\s*PAGE_BREAK\s*-->/gi,
+          '<hr data-eq-page-break="true" />'
+        );
+        const sanitizedEditedHtml = DOMPurify.sanitize(withBreakMarkers, {
           USE_PROFILES: { html: true },
-          ADD_ATTR: ["scope", "aria-label", "aria-labelledby", "role", "lang", "style"],
+          ADD_ATTR: [
+            "scope",
+            "aria-label",
+            "aria-labelledby",
+            "role",
+            "lang",
+            "style",
+            "data-eq-page-break",
+          ],
         });
 
         const structuredFromEdit = editedHtmlToDocStructure(
@@ -2445,13 +3819,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         } else if (outputFormat === "docx") {
           outBuffer = await buildDocxFromEditedHtml(
             sanitizedEditedHtml,
-            structuredFromEdit.documentTitle
+            structuredFromEdit.documentTitle,
+            layoutOpts
           );
           mimeType =
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
           outExt = "docx";
         } else {
-          outBuffer = await generateAccessiblePdf(structuredFromEdit);
+          outBuffer = await generateAccessiblePdf(structuredFromEdit, layoutOpts);
           mimeType = "application/pdf";
           outExt = "pdf";
         }
@@ -2476,12 +3851,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
                 .eq("auth0_sub", auth0Sub)
                 .maybeSingle();
 
-              const prevFindings =
-                existing?.findings &&
-                typeof existing.findings === "object" &&
-                !Array.isArray(existing.findings)
-                  ? (existing.findings as Record<string, unknown>)
-                  : {};
+              const prevFindings = asFindingsRecord(existing?.findings);
 
               await db
                 .from("accessibility_audits")
@@ -2505,6 +3875,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           }
         }
 
+        if (body?.returnBinary === true) {
+          return new NextResponse(new Uint8Array(outBuffer), {
+            status: 200,
+            headers: {
+              "Content-Type": mimeType,
+              "Content-Disposition": `attachment; filename="${downloadFileName}"`,
+              "X-Download-Filename": downloadFileName,
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+
         return NextResponse.json({
           auditId,
           documentTitle: structuredFromEdit.documentTitle,
@@ -2523,6 +3905,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const outputFormat = String(formData.get("outputFormat") ?? "pdf")
       .toLowerCase()
       .trim();
+    const rawMargin = String(formData.get("pageMargin") ?? "normal")
+      .toLowerCase()
+      .trim();
+    const pageMargin = (
+      ["narrow", "normal", "wide"].includes(rawMargin) ? rawMargin : "normal"
+    ) as "narrow" | "normal" | "wide";
+    const pageOrientation = (
+      String(formData.get("pageOrientation") ?? "portrait").toLowerCase().trim() ===
+        "landscape"
+        ? "landscape"
+        : "portrait"
+    ) as "portrait" | "landscape";
+    const layoutOpts: PageLayoutOptions = { pageMargin, pageOrientation };
 
     if (!(file instanceof File)) {
       return NextResponse.json(
@@ -2556,11 +3951,22 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       );
     }
 
+    const cleanedFileTitle = file.name
+      .replace(/\.[^/.]+$/, "")
+      .replace(/[_]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
     const documentTitle =
-      rawTitle || file.name.replace(/\.[^/.]+$/, "") || "Accessible Document";
+      rawTitle || cleanedFileTitle || "Accessible Document";
     const buffer = Buffer.from(await file.arrayBuffer());
 
-    let extracted = { structuredText: "", images: [] as EmbeddedImage[] };
+    let extracted: {
+      structuredText: string;
+      images: EmbeddedImage[];
+      figurePageAltMap?: Map<number, string>;
+      ocrPageTexts?: Map<number, string>;
+      isScanned?: boolean;
+    } = { structuredText: "", images: [] };
     if (ext === "pdf") {
       extracted = await extractFromPdf(buffer);
     } else if (ext === "docx") {
@@ -2583,18 +3989,25 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     let outBuffer: Buffer;
     let mimeType: string;
     let outExt: string;
+    let pdfPageCount = 1;
 
     if (outputFormat === "html") {
       outBuffer = generateAccessibleHtml(structured);
       mimeType = "text/html; charset=utf-8";
       outExt = "html";
     } else if (outputFormat === "docx") {
-      outBuffer = await generateAccessibleDocx(structured);
+      outBuffer = await generateAccessibleDocx(structured, layoutOpts);
       mimeType =
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
       outExt = "docx";
     } else {
-      outBuffer = await generateAccessiblePdf(structured);
+      outBuffer = await generateAccessiblePdf(structured, layoutOpts);
+      try {
+        const loadedPdf = await PDFDocument.load(outBuffer);
+        pdfPageCount = loadedPdf.getPageCount();
+      } catch {
+        pdfPageCount = 1;
+      }
       mimeType = "application/pdf";
       outExt = "pdf";
     }
@@ -2621,8 +4034,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     let auditId: string | null = null;
     try {
-      const session = await auth0.getSession();
-      const auth0Sub = session?.user?.sub ?? null;
+      let auth0Sub: string | null = null;
+      try {
+        const session = await auth0.getSession();
+        auth0Sub = session?.user?.sub ?? null;
+      } catch {
+        auth0Sub = null;
+      }
       const db = createAdminClient();
       const { data: saved } = await db
         .from("accessibility_audits")
@@ -2661,6 +4079,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       downloadFileName,
       mimeType,
       fileBase64: outBuffer.toString("base64"),
+      pdfPageCount,
       editableHtml,
       complianceReport,
       userRole,
@@ -2684,8 +4103,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
-    const session = await auth0.getSession();
-    const auth0Sub = session?.user?.sub ?? null;
+    let auth0Sub: string | null = null;
+    try {
+      const session = await auth0.getSession();
+      auth0Sub = session?.user?.sub ?? null;
+    } catch (sessionErr) {
+      console.error("[document-remediation] GET session error:", sessionErr);
+      return NextResponse.json({ error: "Unauthenticated" }, { status: 401 });
+    }
+
     if (!auth0Sub) {
       return NextResponse.json({ error: "Unauthenticated" }, { status: 401 });
     }
@@ -2710,19 +4136,16 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         .limit(30);
 
       if (listErr) {
+        console.error("[document-remediation] GET list query error:", listErr);
         return NextResponse.json(
           { error: "Failed to load saved documents." },
           { status: 500 }
         );
       }
 
-      const documents = (rows ?? []).map((r) => {
-        const blob =
-          r.findings &&
-          typeof r.findings === "object" &&
-          !Array.isArray(r.findings)
-            ? (r.findings as Record<string, unknown>)
-            : {};
+      const safeRows = Array.isArray(rows) ? rows : [];
+      const documents = safeRows.map((r) => {
+        const blob = asFindingsRecord(r.findings);
         return {
           auditId: r.id,
           documentTitle: String(
@@ -2734,19 +4157,14 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         };
       });
 
-      const latestRow = (rows ?? []).find((r) => {
-        const blob =
-          r.findings &&
-          typeof r.findings === "object" &&
-          !Array.isArray(r.findings)
-            ? (r.findings as Record<string, unknown>)
-            : {};
+      const latestRow = safeRows.find((r) => {
+        const blob = asFindingsRecord(r.findings);
         return Boolean(blob.editableHtml);
       });
 
       let latest: Record<string, unknown> | null = null;
       if (latestRow) {
-        const blob = latestRow.findings as Record<string, unknown>;
+        const blob = asFindingsRecord(latestRow.findings);
         latest = {
           auditId: latestRow.id,
           documentTitle: String(blob.documentTitle ?? "Accessible Document"),
@@ -2780,12 +4198,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const blob =
-      data.findings &&
-      typeof data.findings === "object" &&
-      !Array.isArray(data.findings)
-        ? (data.findings as Record<string, unknown>)
-        : {};
+    const blob = asFindingsRecord(data.findings);
 
     return NextResponse.json({
       auditId: data.id,

@@ -43,6 +43,15 @@ export interface DocumentComplianceReport {
   policySources: Array<{ name: string; baseUrl: string; jurisdiction: string }>;
 }
 
+let cachedKnowledgeContext: {
+  value: {
+    criteriaMap: Map<string, WcagCriterionResult>;
+    policySources: Array<{ name: string; baseUrl: string; jurisdiction: string }>;
+    promptContext: string;
+  };
+  expiresAt: number;
+} | null = null;
+
 /**
  * Fetch verified WCAG 2.2 criteria and regulatory sources from the Knowledge Base
  * for document remediation prompts and compliance validation.
@@ -52,6 +61,9 @@ export async function getDocumentKnowledgeContext(): Promise<{
   policySources: Array<{ name: string; baseUrl: string; jurisdiction: string }>;
   promptContext: string;
 }> {
+  if (cachedKnowledgeContext && Date.now() < cachedKnowledgeContext.expiresAt) {
+    return cachedKnowledgeContext.value;
+  }
   const criteriaMap = new Map<string, WcagCriterionResult>();
   const policySources: Array<{ name: string; baseUrl: string; jurisdiction: string }> = [];
 
@@ -117,11 +129,18 @@ export async function getDocumentKnowledgeContext(): Promise<{
     }
   }
 
-  return {
+  const result = {
     criteriaMap,
     policySources,
     promptContext: lines.join("\n"),
   };
+  if (criteriaMap.size > 0) {
+    cachedKnowledgeContext = {
+      value: result,
+      expiresAt: Date.now() + 60_000,
+    };
+  }
+  return result;
 }
 
 // ── Contrast helpers (WCAG 1.4.3) ─────────────────────────────────────────────

@@ -61,6 +61,19 @@ interface SavedDocumentSummary {
   createdAt: string;
 }
 
+interface LoadedDocumentPayload {
+  auditId?: string | null;
+  documentTitle?: string;
+  outputFormat?: string;
+  editableHtml?: string;
+  improvementsApplied?: string[];
+  complianceReport?: ComplianceReport | null;
+  userRole?: string;
+}
+
+const STORAGE_DOCS_KEY = "equiread_saved_docs_v1";
+const STORAGE_ACTIVE_DOC_KEY = "equiread_active_doc_v1";
+
 const defaultImprovements = [
   "Clear headings (H1–H3) so screen readers can jump between sections",
   "Natural reading order from top to bottom",
@@ -70,15 +83,104 @@ const defaultImprovements = [
   "Compliant with EquiRead Knowledge Base (WCAG 2.2 AA & PDF/UA)",
 ];
 
+async function readJsonResponse<T = Record<string, unknown>>(
+  res: Response,
+  fallbackError: string
+): Promise<T> {
+  const raw = await res.text();
+  let data: Record<string, unknown> | null = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const errMsg =
+      data && typeof data.error === "string" && data.error.trim()
+        ? data.error
+        : `${fallbackError} (HTTP ${res.status})`;
+    throw new Error(errMsg);
+  }
+  if (!data) {
+    throw new Error(fallbackError);
+  }
+  return data as T;
+}
+
+function readCachedDocs(): SavedDocumentSummary[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.sessionStorage.getItem(STORAGE_DOCS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedDocs(docs: SavedDocumentSummary[]) {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      STORAGE_DOCS_KEY,
+      JSON.stringify(docs.slice(0, 30))
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function readCachedActiveDoc(): LoadedDocumentPayload | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(STORAGE_ACTIVE_DOC_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LoadedDocumentPayload;
+    return parsed &&
+      typeof parsed.editableHtml === "string" &&
+      parsed.editableHtml.trim()
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedActiveDoc(payload: LoadedDocumentPayload | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (!payload || !payload.editableHtml?.trim()) {
+      window.sessionStorage.removeItem(STORAGE_ACTIVE_DOC_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(
+      STORAGE_ACTIVE_DOC_KEY,
+      JSON.stringify(payload)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function DocumentRemediationContent() {
   const searchParams = useSearchParams();
   const initialAuditId = searchParams.get("auditId");
+
   const [auditId, setAuditId] = useState<string | null>(initialAuditId);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [docTitle, setDocTitle] = useState<string>("");
   const [outputFormat, setOutputFormat] = useState<"pdf" | "docx" | "html">(
     "pdf"
   );
+  const [pageMargin, setPageMargin] = useState<"narrow" | "normal" | "wide">(
+    "normal"
+  );
+  const [pageOrientation, setPageOrientation] = useState<
+    "portrait" | "landscape"
+  >("portrait");
   const [editableHtml, setEditableHtml] = useState<string>("");
   const [improvements, setImprovements] = useState<string[]>([]);
   const [complianceReport, setComplianceReport] =
@@ -86,8 +188,35 @@ function DocumentRemediationContent() {
   const [complianceOpen, setComplianceOpen] = useState<boolean>(false);
   const [checkingCompliance, setCheckingCompliance] = useState<boolean>(false);
   const [verified, setVerified] = useState<boolean>(false);
-  const [viewMode, setViewMode] = useState<"edit" | "html" | "preview">("edit");
+  const [viewMode, setViewMode] = useState<"pdf" | "edit" | "html" | "preview">(
+    "edit"
+  );
   const [loading, setLoading] = useState<boolean>(false);
+  const [docStageIndex, setDocStageIndex] = useState<number>(0);
+
+  const docStages = [
+    "Reading your uploaded document...",
+    "Extracting text, headings, lists, and tables (running OCR if scanned)...",
+    "Structuring sections and natural reading order...",
+    "Adding image descriptions and table headers...",
+    "Checking accessibility compliance (WCAG 2.2 AA & PDF/UA)...",
+    "Preparing your accessible document and editor...",
+  ];
+
+  useEffect(() => {
+    if (!loading) {
+      setDocStageIndex(0);
+      return;
+    }
+    setDocStageIndex(0);
+    const id = window.setInterval(() => {
+      setDocStageIndex((prev) =>
+        prev < docStages.length - 1 ? prev + 1 : prev
+      );
+    }, 2400);
+    return () => window.clearInterval(id);
+  }, [loading, docStages.length]);
+
   const [loadingSaved, setLoadingSaved] = useState<boolean>(false);
   const [savedDocuments, setSavedDocuments] = useState<SavedDocumentSummary[]>(
     []
@@ -95,47 +224,93 @@ function DocumentRemediationContent() {
   const [exportingFormat, setExportingFormat] = useState<
     "pdf" | "docx" | "html" | null
   >(null);
+  const [preservedPdfBase64, setPreservedPdfBase64] = useState<string | null>(
+    null
+  );
+  const [preservedPdfUrl, setPreservedPdfUrl] = useState<string | null>(null);
+  const [pdfPageCount, setPdfPageCount] = useState<number>(1);
+  const [currentPdfPage, setCurrentPdfPage] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!preservedPdfBase64) {
+      setPreservedPdfUrl(null);
+      return;
+    }
+    try {
+      const binary = atob(preservedPdfBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      setPreservedPdfUrl(url);
+      return () => URL.revokeObjectURL(url);
+    } catch {
+      setPreservedPdfUrl(null);
+    }
+  }, [preservedPdfBase64]);
+
   const webPreviewRef = useRef<HTMLDivElement | null>(null);
   const lastHtmlEditSourceRef = useRef<"web" | "code" | "external">("external");
 
-  const applyLoadedDocument = (data: {
-    auditId?: string;
-    documentTitle?: string;
-    outputFormat?: string;
-    editableHtml?: string;
-    improvementsApplied?: string[];
-    complianceReport?: ComplianceReport | null;
-    userRole?: string;
-  }) => {
+  const applyLoadedDocument = (data: LoadedDocumentPayload) => {
+    const nextTitle = data.documentTitle || "Accessible Document";
+    const nextFmt =
+      data.outputFormat && ["pdf", "docx", "html"].includes(data.outputFormat)
+        ? (data.outputFormat as "pdf" | "docx" | "html")
+        : "pdf";
+    const nextHtml = data.editableHtml || "";
+    const nextImprovements = Array.isArray(data.improvementsApplied)
+      ? data.improvementsApplied
+      : [];
+    const nextCompliance = data.complianceReport || null;
+
+    setPreservedPdfBase64(null);
+    if (verified) setVerified(false);
     setAuditId(data.auditId || null);
-    setDocTitle(data.documentTitle || "Accessible Document");
-    if (
-      data.outputFormat &&
-      ["pdf", "docx", "html"].includes(data.outputFormat)
-    ) {
-      setOutputFormat(data.outputFormat as "pdf" | "docx" | "html");
-    }
-    setEditableHtml(data.editableHtml || "");
-    setImprovements(
-      Array.isArray(data.improvementsApplied) ? data.improvementsApplied : []
-    );
-    setComplianceReport(data.complianceReport || null);
+    setDocTitle(nextTitle);
+    setOutputFormat(nextFmt);
+    setEditableHtml(nextHtml);
+    setImprovements(nextImprovements);
+    setComplianceReport(nextCompliance);
     if (data.userRole === "administrator") {
       setComplianceOpen(true);
     }
     setViewMode("edit");
+    if (nextHtml) {
+      writeCachedActiveDoc({
+        auditId: data.auditId || null,
+        documentTitle: nextTitle,
+        outputFormat: nextFmt,
+        editableHtml: nextHtml,
+        improvementsApplied: nextImprovements,
+        complianceReport: nextCompliance,
+        userRole: data.userRole,
+      });
+    }
+  };
+
+  const upsertSavedDocSummary = (entry: SavedDocumentSummary) => {
+    setSavedDocuments((prev) => {
+      const filtered = prev.filter((d) => d.auditId !== entry.auditId);
+      const next = [entry, ...filtered].slice(0, 30);
+      writeCachedDocs(next);
+      return next;
+    });
   };
 
   const refreshSavedList = () => {
     fetch("/api/accessibility/document")
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d && Array.isArray(d.documents)) {
+        if (d && Array.isArray(d.documents) && d.documents.length > 0) {
           setSavedDocuments(d.documents);
+          writeCachedDocs(d.documents);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   };
 
   const loadSavedDocument = (id: string) => {
@@ -144,7 +319,8 @@ function DocumentRemediationContent() {
     fetch(`/api/accessibility/document?auditId=${encodeURIComponent(id)}`)
       .then(async (res) => {
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to load saved document.");
+        if (!res.ok)
+          throw new Error(data.error || "Failed to load saved document.");
         return data;
       })
       .then((data) => {
@@ -165,9 +341,9 @@ function DocumentRemediationContent() {
 
   useEffect(() => {
     let cancelled = false;
-    setLoadingSaved(true);
 
     if (initialAuditId) {
+      setLoadingSaved(true);
       Promise.all([
         fetch(
           `/api/accessibility/document?auditId=${encodeURIComponent(initialAuditId)}`
@@ -184,8 +360,13 @@ function DocumentRemediationContent() {
         .then(([docData, listData]) => {
           if (cancelled) return;
           applyLoadedDocument(docData);
-          if (listData && Array.isArray(listData.documents)) {
+          if (
+            listData &&
+            Array.isArray(listData.documents) &&
+            listData.documents.length > 0
+          ) {
             setSavedDocuments(listData.documents);
+            writeCachedDocs(listData.documents);
           }
         })
         .catch((err: unknown) => {
@@ -201,21 +382,33 @@ function DocumentRemediationContent() {
           if (!cancelled) setLoadingSaved(false);
         });
     } else {
+      const cachedList = readCachedDocs();
+      if (cachedList.length > 0) {
+        setSavedDocuments(cachedList);
+      }
+      const cachedDoc = readCachedActiveDoc();
+      if (cachedDoc) {
+        applyLoadedDocument(cachedDoc);
+      }
+
       fetch("/api/accessibility/document")
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (cancelled || !data) return;
-          if (Array.isArray(data.documents)) {
+          if (Array.isArray(data.documents) && data.documents.length > 0) {
             setSavedDocuments(data.documents);
+            writeCachedDocs(data.documents);
           }
-          if (data.latest && data.latest.editableHtml) {
-            applyLoadedDocument(data.latest);
+          if (
+            !cachedDoc &&
+            data.latest &&
+            typeof data.latest.editableHtml === "string" &&
+            data.latest.editableHtml.trim()
+          ) {
+            applyLoadedDocument(data.latest as LoadedDocumentPayload);
           }
         })
-        .catch(() => {})
-        .finally(() => {
-          if (!cancelled) setLoadingSaved(false);
-        });
+        .catch(() => { });
     }
 
     return () => {
@@ -243,34 +436,50 @@ function DocumentRemediationContent() {
       const file = addedFiles[0];
       setSelectedFile(file);
       setError(null);
-      setDocTitle(file.name.replace(/\.[^/.]+$/, ""));
+      setDocTitle(
+        file.name
+          .replace(/\.[^/.]+$/, "")
+          .replace(/[_]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+      );
     }
   };
 
   const handleNewBlankDoc = () => {
+    const blankHtml =
+      "<h1>Untitled Accessible Document</h1>\n<p>Start typing your accessible document here, or use the toolbar above to add headings, tables, lists, and images.</p>";
     setAuditId(null);
     setSelectedFile(null);
     setDocTitle("Untitled Accessible Document");
-    setEditableHtml(
-      "<h1>Untitled Accessible Document</h1>\n<p>Start typing your accessible document here, or use the toolbar above to add headings, tables, lists, and images.</p>"
-    );
+    setEditableHtml(blankHtml);
     setImprovements([]);
     setComplianceReport(null);
     setVerified(false);
     setError(null);
     setViewMode("edit");
+    writeCachedActiveDoc({
+      auditId: null,
+      documentTitle: "Untitled Accessible Document",
+      outputFormat,
+      editableHtml: blankHtml,
+      improvementsApplied: [],
+      complianceReport: null,
+    });
     window.history.replaceState(null, "", "/accessibility/document");
   };
 
   const handleResetEditor = () => {
     setAuditId(null);
     setSelectedFile(null);
+    setPreservedPdfBase64(null);
     setDocTitle("");
     setEditableHtml("");
     setImprovements([]);
     setComplianceReport(null);
     setVerified(false);
     setError(null);
+    writeCachedActiveDoc(null);
     window.history.replaceState(null, "", "/accessibility/document");
   };
 
@@ -286,6 +495,8 @@ function DocumentRemediationContent() {
       const formData = new FormData();
       formData.append("file", selectedFile);
       formData.append("outputFormat", outputFormat);
+      formData.append("pageMargin", pageMargin);
+      formData.append("pageOrientation", pageOrientation);
       if (docTitle.trim()) {
         formData.append("title", docTitle.trim());
       }
@@ -295,30 +506,67 @@ function DocumentRemediationContent() {
         body: formData,
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to remediate document.");
-      }
+      const data = await readJsonResponse<{
+        auditId?: string;
+        documentTitle?: string;
+        outputFormat?: string;
+        fileBase64?: string;
+        mimeType?: string;
+        pdfPageCount?: number;
+        editableHtml?: string;
+        improvementsApplied?: string[];
+        complianceReport?: ComplianceReport | null;
+        userRole?: string;
+      }>(res, "Failed to remediate document.");
+
+      const nextTitle =
+        data.documentTitle || selectedFile.name.replace(/\.[^/.]+$/, "");
+      const nextHtml = data.editableHtml || "";
+      const nextImprovements = Array.isArray(data.improvementsApplied)
+        ? data.improvementsApplied
+        : [];
+      const nextCompliance = data.complianceReport || null;
+      const nextId = data.auditId || `local-${Date.now()}`;
+      const nextFmtLower = (data.outputFormat || outputFormat).toLowerCase();
 
       setAuditId(data.auditId || null);
-      setDocTitle(
-        data.documentTitle || selectedFile.name.replace(/\.[^/.]+$/, "")
-      );
-      setEditableHtml(data.editableHtml || "");
-      setImprovements(
-        Array.isArray(data.improvementsApplied) ? data.improvementsApplied : []
-      );
-      setComplianceReport(data.complianceReport || null);
+      setDocTitle(nextTitle);
+      if (data.fileBase64 && data.mimeType === "application/pdf") {
+        setPreservedPdfBase64(data.fileBase64);
+        setPdfPageCount(
+          typeof data.pdfPageCount === "number" && data.pdfPageCount > 0
+            ? data.pdfPageCount
+            : 1
+        );
+        setCurrentPdfPage(1);
+      } else {
+        setPreservedPdfBase64(null);
+        setPdfPageCount(1);
+        setCurrentPdfPage(1);
+      }
+      setEditableHtml(nextHtml);
+      setImprovements(nextImprovements);
+      setComplianceReport(nextCompliance);
       if (data.userRole === "administrator") {
         setComplianceOpen(true);
       }
-      if (data.auditId) {
-        window.history.replaceState(
-          null,
-          "",
-          `/accessibility/document?auditId=${encodeURIComponent(data.auditId)}`
-        );
-      }
+
+      upsertSavedDocSummary({
+        auditId: nextId,
+        documentTitle: nextTitle,
+        outputFormat: nextFmtLower,
+        hasSavedContent: Boolean(nextHtml),
+        createdAt: new Date().toISOString(),
+      });
+      writeCachedActiveDoc({
+        auditId: data.auditId || null,
+        documentTitle: nextTitle,
+        outputFormat: nextFmtLower,
+        editableHtml: nextHtml,
+        improvementsApplied: nextImprovements,
+        complianceReport: nextCompliance,
+        userRole: data.userRole,
+      });
       refreshSavedList();
       setViewMode("edit");
     } catch (err: unknown) {
@@ -335,6 +583,14 @@ function DocumentRemediationContent() {
     if (verified) {
       setVerified(false);
     }
+    writeCachedActiveDoc({
+      auditId,
+      documentTitle: docTitle || "Accessible Document",
+      outputFormat,
+      editableHtml: nextHtml,
+      improvementsApplied: improvements,
+      complianceReport,
+    });
   };
 
   const handleCheckCompliance = async () => {
@@ -351,10 +607,9 @@ function DocumentRemediationContent() {
           editedHtml: editableHtml,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to check compliance.");
-      }
+      const data = await readJsonResponse<{
+        complianceReport?: ComplianceReport | null;
+      }>(res, "Failed to check compliance.");
       setComplianceReport(data.complianceReport || null);
       setComplianceOpen(true);
     } catch (err: unknown) {
@@ -385,7 +640,7 @@ function DocumentRemediationContent() {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleExportEdited = async (fmt: "pdf" | "docx" | "html") => {
@@ -399,27 +654,44 @@ function DocumentRemediationContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "export",
+          returnBinary: true,
           auditId,
           outputFormat: fmt,
+          pageMargin,
+          pageOrientation,
           title: docTitle || "Accessible Document",
           editedHtml: editableHtml,
         }),
       });
 
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || `Failed to export ${fmt.toUpperCase()}.`);
+        const errData = await readJsonResponse(
+          res,
+          `Failed to export ${fmt.toUpperCase()}.`
+        );
+        throw new Error(
+          typeof (errData as { error?: unknown }).error === "string"
+            ? (errData as { error: string }).error
+            : `Failed to export ${fmt.toUpperCase()}.`
+        );
       }
 
-      if (data.complianceReport) {
-        setComplianceReport(data.complianceReport);
-      }
-
-      triggerBase64Download(
-        data.fileBase64,
-        data.mimeType,
-        data.downloadFileName || `accessible-document.${fmt}`
-      );
+      const blob = await res.blob();
+      const headerName = res.headers.get("X-Download-Filename");
+      const fileName =
+        headerName ||
+        `${(docTitle || "accessible-document")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "")}-accessible.${fmt}`;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Failed to export document."
@@ -482,24 +754,15 @@ function DocumentRemediationContent() {
       badgeVariant="green"
     >
       <div className="flex flex-col gap-4">
-        <div className="grid items-start gap-4 lg:grid-cols-3">
-          <div className="flex flex-col gap-4 lg:col-span-2">
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3">
+          <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
             <Card title="Create an Accessible File">
-              <form className="flex flex-col gap-6" onSubmit={handleRemediate}>
+              <form className="flex flex-col gap-4" onSubmit={handleRemediate}>
                 <div>
-                  <p
-                    className="text-sm font-medium text-[#161616]"
-                    style={{ marginBottom: "0.5rem" }}
-                  >
+                  <p className="mb-1.5 text-xs font-medium text-[#161616]">
                     1. Choose your file (PDF, Word, or HTML — up to 25 MB)
                   </p>
-                  <div
-                    style={{
-                      border: "2px dashed #0f62fe",
-                      backgroundColor: "#f4f4f4",
-                      padding: "1rem",
-                    }}
-                  >
+                  <div className="rounded border-2 border-dashed border-[#0f62fe] bg-[#f4f4f4] p-3">
                     <FileUploaderDropContainer
                       accept={[".pdf", ".docx", ".html", ".htm"]}
                       labelText="Drop your file here, or click to choose from your computer"
@@ -509,7 +772,7 @@ function DocumentRemediationContent() {
                   </div>
 
                   {selectedFile && (
-                    <div style={{ marginTop: "1rem" }}>
+                    <div className="mt-2">
                       <FileUploaderItem
                         name={selectedFile.name}
                         status="edit"
@@ -555,11 +818,11 @@ function DocumentRemediationContent() {
                   />
                 </RadioButtonGroup>
 
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <Button
                     type="submit"
                     kind="primary"
-                    size="lg"
+                    size="md"
                     renderIcon={DocumentAdd}
                     disabled={!selectedFile || loading}
                   >
@@ -570,7 +833,7 @@ function DocumentRemediationContent() {
                   <Button
                     type="button"
                     kind="tertiary"
-                    size="lg"
+                    size="md"
                     renderIcon={Edit}
                     onClick={handleNewBlankDoc}
                   >
@@ -580,7 +843,7 @@ function DocumentRemediationContent() {
                     <Button
                       type="button"
                       kind="ghost"
-                      size="lg"
+                      size="md"
                       renderIcon={Renew}
                       onClick={handleResetEditor}
                     >
@@ -588,7 +851,17 @@ function DocumentRemediationContent() {
                     </Button>
                   )}
                   {loading && (
-                    <InlineLoading description="Structuring and validating against Knowledge Base..." />
+                    <div className="flex flex-col gap-0.5">
+                      <InlineLoading
+                        description={
+                          docStages[Math.min(docStageIndex, docStages.length - 1)]
+                        }
+                      />
+                      <p className="pl-7 text-xs text-[#525252]">
+                        Step {Math.min(docStageIndex + 1, docStages.length)} of{" "}
+                        {docStages.length}
+                      </p>
+                    </div>
                   )}
                 </div>
               </form>
@@ -605,22 +878,22 @@ function DocumentRemediationContent() {
             )}
 
             {loadingSaved && (
-              <Tile className="border border-[#e0e0e0] bg-[#ffffff] p-6">
+              <Tile className="border border-[#e0e0e0] bg-[#ffffff] p-4">
                 <InlineLoading description="Loading your saved accessible document..." />
               </Tile>
             )}
 
             {!editableHtml && !loadingSaved && (
-              <Tile className="border border-[#e0e0e0] bg-[#ffffff] p-6">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-semibold text-[#161616]">
+              <Tile className="border border-[#e0e0e0] bg-[#ffffff] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-[#161616]">
                     In-App Document Editor &amp; Export
                   </h2>
                   <Tag type="cool-gray" size="sm">
                     Waiting for File
                   </Tag>
                 </div>
-                <div style={{ marginTop: "1rem" }}>
+                <div className="mt-2.5">
                   <InlineNotification
                     kind="info"
                     title="Nothing created yet:"
@@ -633,22 +906,22 @@ function DocumentRemediationContent() {
             )}
           </div>
 
-          <aside className="flex flex-col gap-4">
+          <aside className="flex min-w-0 flex-col gap-3">
             <Card title="How We Improve Your File">
-              <ul className="mt-1 flex flex-col gap-2">
+              <ul className="mt-1 flex max-h-[200px] flex-col gap-1.5 overflow-y-auto pr-1">
                 {(improvements.length > 0
                   ? improvements
                   : defaultImprovements
                 ).map((item) => (
                   <li
                     key={item}
-                    className="flex items-start gap-2 text-xs leading-relaxed text-[#525252]"
+                    className="flex items-start gap-2 text-xs leading-snug text-[#525252]"
                   >
                     <CheckmarkFilled
-                      size={15}
+                      size={14}
                       className="mt-0.5 shrink-0 text-[#198038]"
                     />
-                    <span>{item}</span>
+                    <span className="min-w-0 break-words [overflow-wrap:anywhere]">{item}</span>
                   </li>
                 ))}
               </ul>
@@ -661,7 +934,7 @@ function DocumentRemediationContent() {
                   reopen and edit them anytime.
                 </p>
               ) : (
-                <div className="max-h-[160px] overflow-y-auto flex flex-col divide-y divide-[#e0e0e0] border border-[#e0e0e0]">
+                <div className="flex max-h-[115px] flex-col divide-y divide-[#e0e0e0] overflow-y-auto border border-[#e0e0e0]">
                   {savedDocuments.map((doc) => {
                     const isActive = doc.auditId === auditId;
                     return (
@@ -669,11 +942,10 @@ function DocumentRemediationContent() {
                         key={doc.auditId}
                         type="button"
                         onClick={() => loadSavedDocument(doc.auditId)}
-                        className={`flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${
-                          isActive
+                        className={`flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${isActive
                             ? "bg-[#edf5ff] font-semibold text-[#0f62fe]"
                             : "bg-[#ffffff] text-[#161616] hover:bg-[#f4f4f4]"
-                        }`}
+                          }`}
                       >
                         <span className="truncate">{doc.documentTitle}</span>
                         <span className="shrink-0 rounded bg-[#d9fbfb] px-2 py-0.5 text-[11px] font-semibold text-[#005d5d]">
@@ -706,6 +978,16 @@ function DocumentRemediationContent() {
                   aria-label="Document editor modes"
                   className="flex flex-wrap items-center gap-2"
                 >
+                  {preservedPdfUrl && (
+                    <Button
+                      kind={viewMode === "pdf" ? "primary" : "tertiary"}
+                      size="md"
+                      renderIcon={DocumentPdf}
+                      onClick={() => setViewMode("pdf")}
+                    >
+                      PDF View
+                    </Button>
+                  )}
                   <Button
                     kind={viewMode === "edit" ? "primary" : "tertiary"}
                     size="md"
@@ -730,6 +1012,42 @@ function DocumentRemediationContent() {
                   >
                     Preview
                   </Button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-[#161616]">
+                    <span>Margins:</span>
+                    <select
+                      aria-label="Page margins"
+                      value={pageMargin}
+                      onChange={(e) =>
+                        setPageMargin(
+                          e.target.value as "narrow" | "normal" | "wide"
+                        )
+                      }
+                      className="h-8 border border-[#8d8d8d] bg-white px-2 text-xs text-[#161616]"
+                    >
+                      <option value="narrow">Narrow (0.5 in)</option>
+                      <option value="normal">Normal (0.78 in)</option>
+                      <option value="wide">Wide (1.0 in)</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-[#161616]">
+                    <span>Orientation:</span>
+                    <select
+                      aria-label="Page orientation"
+                      value={pageOrientation}
+                      onChange={(e) =>
+                        setPageOrientation(
+                          e.target.value as "portrait" | "landscape"
+                        )
+                      }
+                      className="h-8 border border-[#8d8d8d] bg-white px-2 text-xs text-[#161616]"
+                    >
+                      <option value="portrait">Portrait</option>
+                      <option value="landscape">Landscape</option>
+                    </select>
+                  </label>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -770,12 +1088,58 @@ function DocumentRemediationContent() {
               </div>
             </Tile>
 
+            {viewMode === "pdf" && preservedPdfUrl && (
+              <div className="overflow-hidden border border-[#d0d7de] bg-[#f4f6f8]">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#d0d7de] bg-[#ffffff] px-4 py-2.5">
+                  <span className="text-xs font-semibold text-[#161616]">
+                    Accessible PDF/UA Paged View (Original logos, formatting,
+                    charts &amp; ambiance preserved)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      kind="ghost"
+                      size="sm"
+                      disabled={currentPdfPage <= 1}
+                      onClick={() =>
+                        setCurrentPdfPage((p) => Math.max(1, p - 1))
+                      }
+                    >
+                      Previous Page
+                    </Button>
+                    <span className="text-xs font-medium text-[#161616]">
+                      Page {currentPdfPage} of {pdfPageCount}
+                    </span>
+                    <Button
+                      kind="ghost"
+                      size="sm"
+                      disabled={currentPdfPage >= pdfPageCount}
+                      onClick={() =>
+                        setCurrentPdfPage((p) =>
+                          Math.min(pdfPageCount, p + 1)
+                        )
+                      }
+                    >
+                      Next Page
+                    </Button>
+                  </div>
+                </div>
+                <iframe
+                  key={`${preservedPdfUrl}#page=${currentPdfPage}`}
+                  src={`${preservedPdfUrl}#page=${currentPdfPage}&view=FitH`}
+                  title="Accessible PDF Paged Preview"
+                  className="h-[820px] w-full border-0 bg-white"
+                />
+              </div>
+            )}
+
             {viewMode === "edit" && (
               <WordLikeDocumentEditor
                 initialHtml={editableHtml}
                 onChange={handleEditorChange}
                 verified={verified}
                 onToggleVerified={setVerified}
+                pageMargin={pageMargin}
+                pageOrientation={pageOrientation}
               />
             )}
 
@@ -788,24 +1152,34 @@ function DocumentRemediationContent() {
                       Interactive DOM
                     </Tag>
                   </div>
-                  <div className="eq-web-toolbar" role="toolbar" aria-label="Insert HTML elements">
+                  <div
+                    className="eq-web-toolbar"
+                    role="toolbar"
+                    aria-label="Insert HTML elements"
+                  >
                     <button
                       type="button"
-                      onClick={() => insertHtmlElement("<h2>New Section Heading</h2>")}
+                      onClick={() =>
+                        insertHtmlElement("<h2>New Section Heading</h2>")
+                      }
                       className="eq-tb-pill"
                     >
                       + H2
                     </button>
                     <button
                       type="button"
-                      onClick={() => insertHtmlElement("<h3>New Subsection</h3>")}
+                      onClick={() =>
+                        insertHtmlElement("<h3>New Subsection</h3>")
+                      }
                       className="eq-tb-pill"
                     >
                       + H3
                     </button>
                     <button
                       type="button"
-                      onClick={() => insertHtmlElement("<p>New paragraph text.</p>")}
+                      onClick={() =>
+                        insertHtmlElement("<p>New paragraph text.</p>")
+                      }
                       className="eq-tb-pill"
                     >
                       + Paragraph
@@ -838,7 +1212,9 @@ function DocumentRemediationContent() {
                     <button
                       type="button"
                       onClick={() =>
-                        insertHtmlElement("<ul><li>List item 1</li><li>List item 2</li></ul>")
+                        insertHtmlElement(
+                          "<ul><li>List item 1</li><li>List item 2</li></ul>"
+                        )
                       }
                       className="eq-tb-pill"
                     >
@@ -847,7 +1223,9 @@ function DocumentRemediationContent() {
                     <button
                       type="button"
                       onClick={() =>
-                        insertHtmlElement("<ol><li>Step 1</li><li>Step 2</li></ol>")
+                        insertHtmlElement(
+                          "<ol><li>Step 1</li><li>Step 2</li></ol>"
+                        )
                       }
                       className="eq-tb-pill"
                     >
@@ -856,7 +1234,9 @@ function DocumentRemediationContent() {
                     <button
                       type="button"
                       onClick={() =>
-                        insertHtmlElement("<blockquote>Quoted callout text</blockquote>")
+                        insertHtmlElement(
+                          "<blockquote>Quoted callout text</blockquote>"
+                        )
                       }
                       className="eq-tb-pill"
                     >
@@ -1036,7 +1416,13 @@ function DocumentRemediationContent() {
 
 export default function DocumentRemediationPage() {
   return (
-    <Suspense fallback={<div className="p-8 text-sm text-[#525252]">Loading document editor...</div>}>
+    <Suspense
+      fallback={
+        <div className="p-8 text-sm text-[#525252]">
+          Loading document editor...
+        </div>
+      }
+    >
       <DocumentRemediationContent />
     </Suspense>
   );
