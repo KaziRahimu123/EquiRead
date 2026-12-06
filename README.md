@@ -63,7 +63,7 @@ User supplies a Website URL, Document (≤ 25 MB), Image (≤ 5 MB), or Photo
   - Provides **Plain Language**, **Easy Read**, **Very Easy Read**, and **Original Content** levels with manual **Generate** control.
   - Renders a **Side-by-Side Full Website View** (with Declarative Shadow DOM hydration, zoom `65%–100%`, horizontal/vertical scroll, and in-app link navigation) where clicking any element highlights it and reads it aloud via **Text-to-Speech**.
   - Includes customizable typography (Font Size, Line Height, Letter/Word Spacing), **OpenDyslexic** & **Atkinson Hyperlegible** fonts, **Warm Cream** & **High Contrast** themes, and **Focus Line** highlighting.
-- **Dashboard (`/dashboard`)**: Role-based audit history, barrier metrics, saved documents, and processed images backed by **Supabase PostgreSQL**.
+- **Dashboard (`/dashboard`)**: Authenticated audit history, barrier metrics, saved documents, and processed images backed by **Supabase PostgreSQL**.
 
 ---
 
@@ -93,7 +93,7 @@ flowchart TD
 
     subgraph Storage ["Persistence & Auth"]
         SupabaseDB[("Supabase PostgreSQL (IPv4 Admin Client)")]
-        Auth0["Auth0 Identity & Roles (individual / administrator)"]
+        Auth0["Auth0 Session Authentication"]
     end
 
     UI --> Auth0Client
@@ -141,15 +141,18 @@ cp .env.example .env.local
 | `AUTH0_SECRET` | Generate with `openssl rand -hex 32` |
 | `OPENAI_API_KEY` / `WATSONX_*` | OpenAI / IBM watsonx.ai credentials for AI remediation |
 
-### 3. Run the database migration
+### 3. Run the database migrations
 
-Open the **Supabase SQL Editor** for your project and run:
+Open the **Supabase SQL Editor** for your project and run the migrations in `supabase/migrations/` in order:
 
 ```text
 supabase/migrations/001_initial_schema.sql
+supabase/migrations/002_knowledge_base.sql
+supabase/migrations/003_wcag_criteria_seed.sql
+supabase/migrations/004_audits_auth0_user.sql
 ```
 
-This creates the `profiles`, `accessibility_audits`, `documents`, and `embeddings` tables, enables `pgvector`, and configures Row Level Security policies.
+This creates the `profiles`, `accessibility_audits`, `documents`, `embeddings`, and WCAG knowledge base tables, enables `pgvector`, and configures Row Level Security policies.
 
 ### 4. Configure Auth0
 
@@ -197,20 +200,12 @@ src/
 ├── lib/
 │   ├── ai/                    # Hybrid AI router (IBM Granite & OpenAI)
 │   ├── audits/                # Fast Supabase audit queries
-│   ├── auth/                  # Auth0 session & role helpers
+│   ├── auth/                  # Auth0 session helpers
 │   ├── image-remediation/     # OCR, contrast & image metadata helpers
 │   ├── knowledge/             # WCAG 2.1/2.2 & PDF/UA knowledge base retrieval
 │   └── supabase/              # Browser & IPv4 server admin clients
+├── proxy.ts                   # Auth0 request middleware
 └── types/                     # TypeScript & database definitions
 supabase/
-└── migrations/                # Initial PostgreSQL + pgvector schema
+└── migrations/                # PostgreSQL, pgvector & WCAG seed migrations
 ```
-
----
-
-## Roles
-
-| Role | Access |
-| :--- | :--- |
-| `individual` | Public pages, own documents, own audits, accessible content, Easy-Read Mode |
-| `administrator` | All individual access + private audit findings, all users' data, remediation tools |
