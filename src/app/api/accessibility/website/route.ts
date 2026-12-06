@@ -7,6 +7,7 @@
  *  - Last-resort fallback: Deep Cheerio static DOM audit if browser execution fails.
  */
 
+import https from "node:https";
 import { NextRequest, NextResponse } from "next/server";
 import * as cheerio from "cheerio";
 import type { AxeResults } from "axe-core";
@@ -955,7 +956,7 @@ async function runPlaywrightAxeScan(
   level: ScanLevel,
   preFetchedHtml?: string,
   isMainPage = true
-): Promise<WebsiteFinding[]> {
+): Promise<{ findings: WebsiteFinding[]; html: string }> {
   const { chromium } = await import("playwright");
   const axeSource = await getAxeSource();
 
@@ -965,6 +966,7 @@ async function runPlaywrightAxeScan(
 
   try {
     const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
       userAgent:
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       viewport: { width: 1280, height: 800 },
@@ -1138,10 +1140,16 @@ async function runPlaywrightAxeScan(
       isMainPage ? 35 : 30
     );
 
-    return mapped.map((f) => ({
-      ...f,
-      visualPreviewUrl: f.selector ? spotlightMap[f.selector] ?? null : null,
-    }));
+    const renderedHtml =
+      preFetchedHtml || (await page.content().catch(() => ""));
+
+    return {
+      findings: mapped.map((f) => ({
+        ...f,
+        visualPreviewUrl: f.selector ? spotlightMap[f.selector] ?? null : null,
+      })),
+      html: renderedHtml,
+    };
   } finally {
     await browser.close();
   }
@@ -1365,36 +1373,100 @@ function runCheerioFallbackScan(
   return findings;
 }
 
+async function fetchHtmlViaHttps(
+  targetUrl: string,
+  redirectsLeft = 5
+): Promise<{
+  ok: boolean;
+  status: number;
+  statusText: string;
+  html: string;
+}> {
+  const parsed = new URL(targetUrl);
+  if (parsed.protocol !== "https:") {
+    throw new Error("Unsupported protocol for HTTPS fallback.");
+  }
+
+  return await new Promise((resolve, reject) => {
+    const req = https.request(
+      parsed,
+      {
+        method: "GET",
+        rejectUnauthorized: false,
+        family: 4,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          Accept: "text/html,application/xhtml+xml",
+        },
+        timeout: 12_000,
+      },
+      (res) => {
+        const status = res.statusCode ?? 200;
+        const loc = res.headers.location;
+        if (loc && status >= 300 && status < 400 && redirectsLeft > 0) {
+          res.resume();
+          const nextUrl = new URL(loc, parsed).toString();
+          resolve(fetchHtmlViaHttps(nextUrl, redirectsLeft - 1));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          const html = Buffer.concat(chunks).toString("utf-8");
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            statusText: res.statusMessage ?? "",
+            html: status >= 200 && status < 300 ? html : "",
+          });
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("Request timed out.")));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
 async function fetchPageHtml(targetUrl: string): Promise<{
   ok: boolean;
   status: number;
   statusText: string;
   html: string;
 }> {
-  const response = await fetch(targetUrl, {
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (compatible; EquiReadAccessibilityBot/2.0; +https://equiread.org)",
-      Accept: "text/html,application/xhtml+xml",
-    },
-    redirect: "follow",
-  });
-  const statusText = getStatusText(response);
-  if (!response.ok) {
+  try {
+    const response = await fetch(targetUrl, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (compatible; EquiReadAccessibilityBot/2.0; +https://equiread.org)",
+        Accept: "text/html,application/xhtml+xml",
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(12_000),
+    });
+    const statusText = getStatusText(response);
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        statusText,
+        html: "",
+      };
+    }
+    const html = await response.text();
     return {
-      ok: false,
+      ok: true,
       status: response.status,
       statusText,
-      html: "",
+      html,
     };
+  } catch (err) {
+    if (targetUrl.startsWith("https://")) {
+      return await fetchHtmlViaHttps(targetUrl);
+    }
+    throw err;
   }
-  const html = await response.text();
-  return {
-    ok: true,
-    status: response.status,
-    statusText,
-    html,
-  };
 }
 
 function extractEmbeddedSameOriginLinks(
@@ -1479,6 +1551,7 @@ async function scanEmbeddedUrlsWithSharedBrowser(
 
     try {
       const context = await browser.newContext({
+        ignoreHTTPSErrors: true,
         userAgent:
           "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         viewport: { width: 1280, height: 800 },
@@ -1749,25 +1822,32 @@ async function scanEmbeddedUrlsWithSharedBrowser(
       await browser.close();
     }
   } catch {
-    // Full Cheerio fallback if Chromium cannot launch
-    for (const linkUrl of urls) {
-      try {
-        const fetched = await fetchPageHtml(linkUrl);
-        if (!fetched.ok) {
-          results.push({ url: linkUrl, findings: [], error: `HTTP ${fetched.status}` });
-        } else {
-          results.push({
-            url: linkUrl,
-            findings: runCheerioFallbackScan(fetched.html, level),
-          });
-        }
-      } catch (err) {
-        results.push({
-          url: linkUrl,
-          findings: [],
-          error: err instanceof Error ? err.message : "Failed to scan link",
-        });
-      }
+    // Full Cheerio fallback if Chromium cannot launch (runs in parallel batches of 6)
+    const FALLBACK_BATCH = 6;
+    for (let i = 0; i < urls.length; i += FALLBACK_BATCH) {
+      const batch = urls.slice(i, i + FALLBACK_BATCH);
+      const settled = await Promise.all(
+        batch.map(async (linkUrl) => {
+          try {
+            const fetched = await fetchPageHtml(linkUrl);
+            if (!fetched.ok) {
+              return { url: linkUrl, findings: [] as WebsiteFinding[], error: `HTTP ${fetched.status}` };
+            }
+            return {
+              url: linkUrl,
+              findings: runCheerioFallbackScan(fetched.html, level),
+              discoveredLinks: extractEmbeddedSameOriginLinks(fetched.html, linkUrl, 10),
+            };
+          } catch (err) {
+            return {
+              url: linkUrl,
+              findings: [] as WebsiteFinding[],
+              error: err instanceof Error ? err.message : "Failed to scan link",
+            };
+          }
+        })
+      );
+      results.push(...settled);
     }
   }
 
@@ -1784,13 +1864,14 @@ async function scanSingleUrlWithFallback(
   htmlForLinks: string | null;
 }> {
   try {
-    const findings = await runPlaywrightAxeScan(url, level);
-    const fetched = await fetchPageHtml(url).catch(() => null);
+    const { findings, html } = await runPlaywrightAxeScan(url, level);
+    const htmlForLinks =
+      html || (await fetchPageHtml(url).catch(() => null))?.html || null;
     return {
       findings,
       scanMethod: "axe-playwright",
       playwrightErrorMessage: null,
-      htmlForLinks: fetched?.ok ? fetched.html : null,
+      htmlForLinks,
     };
   } catch (directErr) {
     const directMsg =
@@ -1804,7 +1885,7 @@ async function scanSingleUrlWithFallback(
       );
     }
     try {
-      const findings = await runPlaywrightAxeScan(url, level, fetched.html);
+      const { findings } = await runPlaywrightAxeScan(url, level, fetched.html);
       return {
         findings,
         scanMethod: "axe-playwright",
