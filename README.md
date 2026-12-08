@@ -1,6 +1,6 @@
-<!--
+
 ![EquiRead Banner](./public/equiread-banner.png)
--->
+
 
 # EQUIREAD
 
