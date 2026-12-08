@@ -8,7 +8,7 @@
 
 EquiRead is an end-to-end digital accessibility platform built for individuals, educators, developers, and organizations. Combining deterministic accessibility engines (**Playwright**, **axe-core**, **Cheerio**, **Tesseract.js**, **pdf2json**, **mammoth**) with a hybrid AI pipeline (**IBM Granite** via watsonx.ai and **OpenAI**), EquiRead audits live webpages against **WCAG 2.1 / 2.2** standards, remediates **PDF/Word/HTML** documents into accessible formats targeting **PDF/UA & OOXML** requirements, generates accessible **alt-text & remediated visuals**, and provides an interactive **Easy-Read Universal Reader** with live side-by-side website synchronization and built-in **Text-to-Speech**.
 
-Built for the IBM AI Builders Challenge.
+Built for the IBM AI Builders Challenge North America.
 
 [Watch the Demo Video](https://YOUR_DEMO_VIDEO_URL) · [Try the Live App](https://equiread.vercel.app) · [Judge's Quick Guide](./JUDGE.md)
 
