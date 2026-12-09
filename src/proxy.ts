@@ -11,7 +11,7 @@ function withCorsHeaders(res: NextResponse, origin: string | null): NextResponse
     res.headers.set("Access-Control-Allow-Origin", "*");
   }
   res.headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-  res.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-EquiRead-Client");
   return res;
 }
 
@@ -55,7 +55,16 @@ export async function proxy(request: NextRequest) {
     return auth0.middleware(request);
   }
 
-  // 3. Support authenticated mobile Bearer tokens on non-admin /api/* routes
+  // 3. Support mobile app access on public tool /api/* routes (never /api/admin or /api/audits)
+  const mobileClient = request.headers.get("x-equiread-client");
+  if (
+    mobileClient === "com.equiread.app" &&
+    (pathname === "/api/reader" || pathname.startsWith("/api/accessibility/"))
+  ) {
+    return withCorsHeaders(NextResponse.next(), origin);
+  }
+
+  // 4. Support authenticated mobile Bearer tokens on non-admin /api/* routes
   if (pathname.startsWith("/api/") && !pathname.startsWith("/api/admin")) {
     const mobileSub = await verifyMobileBearerToken(
       request.headers.get("authorization")
