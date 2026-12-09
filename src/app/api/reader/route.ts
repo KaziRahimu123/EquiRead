@@ -5,7 +5,6 @@ import PDFParser from "pdf2json";
 import { routeChat } from "@/lib/ai/router";
 import { sanitizeAiOutput } from "@/lib/knowledge/citations";
 import { getCriterionByNumber } from "@/lib/knowledge/retrieval";
-import { runDeterministicOcr } from "@/lib/image-remediation/deterministic";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -707,6 +706,7 @@ Return ONLY valid JSON:
         if (parsed.title?.trim()) detectedTitle = parsed.title.trim();
         if (parsed.originalText?.trim()) extractedText = parsed.originalText.trim();
       } catch {
+        const { runDeterministicOcr } = await import("@/lib/image-remediation/deterministic");
         const ocr = await runDeterministicOcr(buffer);
         extractedText = ocr.text;
       }
