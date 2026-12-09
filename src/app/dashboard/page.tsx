@@ -5,6 +5,7 @@ import { DashboardView } from "@/components/dashboard-view";
 import type { AuditRow } from "@/lib/audits/queries";
 
 export const metadata = { title: "Dashboard — EquiRead" };
+export const maxDuration = 30;
 
 export default async function DashboardPage() {
   const session = await getSession();
