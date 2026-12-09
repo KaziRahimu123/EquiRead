@@ -61,7 +61,7 @@ export async function getRecentAudits(
         .from("accessibility_audits")
         .select("findings")
         .eq("id", row.id)
-        .abortSignal(AbortSignal.timeout(1800))
+        .abortSignal(AbortSignal.timeout(3000))
         .single();
       if (!detailErr && detail?.findings) {
         row.findings = detail.findings as Json;
@@ -76,7 +76,7 @@ export async function getRecentAudits(
       ...websiteRows.map((r) => hydrateRow(r)),
       ...mediaRows.map((r) => hydrateRow(r)),
     ]),
-    new Promise<void>((resolve) => setTimeout(resolve, 1800)),
+    new Promise<void>((resolve) => setTimeout(resolve, 3000)),
   ]);
 
   return rows;

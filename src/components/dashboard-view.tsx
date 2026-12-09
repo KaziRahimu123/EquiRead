@@ -53,6 +53,15 @@ function parseFindingsBlob(findings: AuditRow["findings"]): StoredFindingsBlob {
   return {};
 }
 
+function isHydratedFindings(findings: AuditRow["findings"]): boolean {
+  return Boolean(
+    findings &&
+      typeof findings === "object" &&
+      !Array.isArray(findings) &&
+      Object.keys(findings).length > 0
+  );
+}
+
 function findingCount(findings: AuditRow["findings"]): number {
   const blob = parseFindingsBlob(findings);
   return Array.isArray(blob.findings) ? blob.findings.length : 0;
@@ -99,37 +108,87 @@ export function DashboardView({
   role,
   recentAudits,
 }: DashboardViewProps) {
+  const [hydratedById, setHydratedById] = useState<Record<string, AuditRow>>({});
   const [mounted, setMounted] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>("auditedAt");
   const [sortDir, setSortDir] = useState<"ASC" | "DESC">("DESC");
 
   useEffect(() => {
-    setMounted(true);
+    const id = requestAnimationFrame(() => setMounted(true));
+    return () => cancelAnimationFrame(id);
   }, []);
+
+  useEffect(() => {
+    const missing = recentAudits.filter(
+      (a) =>
+        a.audit_type !== "document" &&
+        a.audit_type !== "image" &&
+        !isHydratedFindings(a.findings)
+    );
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      const BATCH = 4;
+      for (let i = 0; i < missing.length; i += BATCH) {
+        if (cancelled) return;
+        const slice = missing.slice(i, i + BATCH);
+        const updates = await Promise.all(
+          slice.map(async (item) => {
+            try {
+              const res = await fetch(`/api/audits/recent?id=${encodeURIComponent(item.id)}`);
+              if (!res.ok) return null;
+              const data = (await res.json()) as { audit?: AuditRow };
+              return data.audit ?? null;
+            } catch {
+              return null;
+            }
+          })
+        );
+        if (cancelled) return;
+        const nextMap: Record<string, AuditRow> = {};
+        for (const u of updates) {
+          if (u) nextMap[u.id] = u;
+        }
+        if (Object.keys(nextMap).length > 0) {
+          setHydratedById((prev) => ({ ...prev, ...nextMap }));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [recentAudits]);
+
+  const audits = useMemo(
+    () => recentAudits.map((r) => hydratedById[r.id] ?? r),
+    [recentAudits, hydratedById]
+  );
 
   const isAdmin = role === "administrator";
 
   const websiteAudits = useMemo(
     () =>
-      recentAudits.filter(
+      audits.filter(
         (a) => a.audit_type !== "document" && a.audit_type !== "image"
       ),
-    [recentAudits]
+    [audits]
   );
 
   const documentAudits = useMemo(
-    () => recentAudits.filter((a) => a.audit_type === "document"),
-    [recentAudits]
+    () => audits.filter((a) => a.audit_type === "document"),
+    [audits]
   );
 
   const imageAudits = useMemo(
-    () => recentAudits.filter((a) => a.audit_type === "image"),
-    [recentAudits]
+    () => audits.filter((a) => a.audit_type === "image"),
+    [audits]
   );
 
   const totalScans = websiteAudits.length;
   const cleanScans = websiteAudits.filter(
-    (a) => findingCount(a.findings) === 0
+    (a) => isHydratedFindings(a.findings) && findingCount(a.findings) === 0
   ).length;
   const totalIssues = websiteAudits.reduce(
     (sum, a) => sum + findingCount(a.findings),
@@ -324,7 +383,11 @@ export function DashboardView({
 
                       {/* Issue Count */}
                       <TableCell>
-                        {count === 0 ? (
+                        {!isHydratedFindings(rawAudit.findings) ? (
+                          <Tag type="cool-gray" size="sm">
+                            Loading...
+                          </Tag>
+                        ) : count === 0 ? (
                           <Tag type="green" size="sm">
                             0 issues (Passed)
                           </Tag>
