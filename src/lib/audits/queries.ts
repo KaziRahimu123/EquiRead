@@ -23,7 +23,7 @@ export interface AuditRow {
  */
 export async function getRecentAudits(
   auth0Sub: string,
-  limit = 50
+  limit = 30
 ): Promise<AuditRow[]> {
   const db = createAdminClient();
 
@@ -34,7 +34,7 @@ export async function getRecentAudits(
     .eq("auth0_sub", auth0Sub)
     .order("created_at", { ascending: false })
     .limit(limit)
-    .abortSignal(AbortSignal.timeout(4000));
+    .abortSignal(AbortSignal.timeout(2500));
 
   if (error) {
     console.error("[getRecentAudits] query error:", error.message);
@@ -46,22 +46,22 @@ export async function getRecentAudits(
     findings: {} as Json,
   })) as AuditRow[];
 
-  // Step 2: Hydrate `findings` concurrently with strict timeouts so /dashboard
-  // always finishes well within Vercel's serverless function timeout.
+  // Step 2: Hydrate `findings` concurrently with a hard 1.8s total race cap
+  // so /dashboard always finishes in under 5 seconds even on cold serverless starts.
   const websiteRows = rows
     .filter((r) => !r.audit_type.startsWith("document") && !r.audit_type.startsWith("image"))
-    .slice(0, 20);
+    .slice(0, 15);
   const mediaRows = rows
     .filter((r) => r.audit_type.startsWith("document") || r.audit_type.startsWith("image"))
-    .slice(0, 8);
+    .slice(0, 6);
 
-  const hydrateRow = async (row: AuditRow, timeoutMs: number) => {
+  const hydrateRow = async (row: AuditRow) => {
     try {
       const { data: detail, error: detailErr } = await db
         .from("accessibility_audits")
         .select("findings")
         .eq("id", row.id)
-        .abortSignal(AbortSignal.timeout(timeoutMs))
+        .abortSignal(AbortSignal.timeout(1800))
         .single();
       if (!detailErr && detail?.findings) {
         row.findings = detail.findings as Json;
@@ -71,9 +71,12 @@ export async function getRecentAudits(
     }
   };
 
-  await Promise.all([
-    ...websiteRows.map((r) => hydrateRow(r, 3500)),
-    ...mediaRows.map((r) => hydrateRow(r, 3000)),
+  await Promise.race([
+    Promise.all([
+      ...websiteRows.map((r) => hydrateRow(r)),
+      ...mediaRows.map((r) => hydrateRow(r)),
+    ]),
+    new Promise<void>((resolve) => setTimeout(resolve, 1800)),
   ]);
 
   return rows;
