@@ -9,7 +9,6 @@ EquiRead is an AI-powered digital accessibility platform that transforms website
 [Live Application](https://equiread.vercel.app)
 
 Demo: https://www.youtube.com/watch?v=41Q9-m-ichw
----
 
 ## The Problem
 
@@ -23,7 +22,6 @@ Digital information remains inaccessible to many individuals with visual, cognit
 
 EquiRead bridges the gap between accessibility detection, remediation, and independent access to information.
 
----
 
 ## Core Features
 
@@ -35,19 +33,6 @@ EquiRead bridges the gap between accessibility detection, remediation, and indep
 | [Universal Easy-Read Reader](https://equiread.vercel.app/reader) | Personalized reading levels, synchronized website navigation, click-to-read, Text-to-Speech, and photo-based content extraction. |
 | [Accessibility Dashboard](https://equiread.vercel.app/dashboard) | Centralized accessibility reports, historical audits, processed content, and user preferences. |
 
-### Universal Reader
-
-The Universal Reader is designed to preserve essential source information while adapting its presentation to individual accessibility needs.
-
-- Original, Plain Language, Easy Read, and Very Easy Read modes.
-- Synchronized website visualization and accessible reading pane.
-- Interactive element selection and Text-to-Speech.
-- Website, text, document, image, and camera inputs.
-- Adjustable typography, spacing, and reading themes.
-- OpenDyslexic and Atkinson Hyperlegible fonts.
-- Focus-line highlighting and high-contrast reading.
-
----
 
 ## Product Showcase
 
