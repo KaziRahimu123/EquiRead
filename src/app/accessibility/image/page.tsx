@@ -37,6 +37,68 @@ import {
   type WcagCriterionAssessment,
 } from "@/lib/image-remediation/types";
 
+async function readJsonSafe(
+  res: Response,
+  fallbackError: string
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): Promise<any> {
+  const raw = await res.text();
+  let data: Record<string, unknown> | null = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const errMsg =
+      data && typeof data.error === "string" && data.error.trim()
+        ? data.error
+        : raw.trim()
+          ? `${fallbackError} (HTTP ${res.status}): ${raw.trim().slice(0, 140)}`
+          : `${fallbackError} (HTTP ${res.status})`;
+    throw new Error(errMsg);
+  }
+  if (!data) {
+    throw new Error(fallbackError);
+  }
+  return data;
+}
+
+async function compactDataUrl(
+  dataUrl: string | null | undefined,
+  maxChars = 1_300_000
+): Promise<string | null> {
+  if (!dataUrl) return null;
+  if (dataUrl.length <= maxChars || typeof window === "undefined") {
+    return dataUrl;
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new window.Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Image decode failed"));
+      el.src = dataUrl;
+    });
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((img.naturalWidth || 800) * scale));
+    canvas.height = Math.max(1, Math.round((img.naturalHeight || 600) * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return dataUrl;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const q85 = canvas.toDataURL("image/jpeg", 0.85);
+    if (q85.length <= maxChars) return q85;
+    return canvas.toDataURL("image/jpeg", 0.7);
+  } catch {
+    return dataUrl;
+  }
+}
+
 function statusTagType(
   status: VerificationStatusValue
 ): "green" | "red" | "warm-gray" | "cool-gray" | "purple" {
@@ -415,6 +477,7 @@ function ImageAccessibilityContent() {
     setGeneratingVisual(true);
     setError(null);
     try {
+      const compactOriginal = await compactDataUrl(params.originalDataUrl, 2_200_000);
       const res = await fetch("/api/accessibility/image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -432,17 +495,15 @@ function ImageAccessibilityContent() {
           uncertainties,
           structuredRows,
           remediationCheckboxes,
-          originalDataUrl: params.originalDataUrl,
+          originalDataUrl: compactOriginal,
           extractedVisibleText: params.extractedVisibleText,
           missingComplianceItems: params.missingComplianceItems,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(
-          data.error || "Failed to generate supplementary visual."
-        );
-      }
+      const data = await readJsonSafe(
+        res,
+        "Failed to generate supplementary visual."
+      );
       setSupplementaryDataUrl(data.supplementaryDataUrl || null);
       setAfterVerification(data.afterVerification || null);
       if (data.remediationPlan) setRemediationPlan(data.remediationPlan);
@@ -483,10 +544,7 @@ function ImageAccessibilityContent() {
         method: "POST",
         body: formData,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to analyze image.");
-      }
+      const data = await readJsonSafe(res, "Failed to analyze image.");
 
       const nextAlt = data.altText || "";
       const nextDesc = data.longDescription || "";
@@ -593,6 +651,10 @@ function ImageAccessibilityContent() {
     setGeneratingVisual(true);
     setError(null);
     try {
+      const [compactOriginal, compactCurrent] = await Promise.all([
+        compactDataUrl(originalDataUrl, 1_300_000),
+        compactDataUrl(supplementaryDataUrl || originalDataUrl, 1_300_000),
+      ]);
       const res = await fetch("/api/accessibility/image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -600,8 +662,8 @@ function ImageAccessibilityContent() {
           action: "edit_visual",
           auditId,
           editInstruction: instruction,
-          originalDataUrl,
-          currentImageDataUrl: supplementaryDataUrl || originalDataUrl,
+          originalDataUrl: compactOriginal,
+          currentImageDataUrl: compactCurrent,
           description: longDescription || altText,
           altText,
           imageType,
@@ -616,10 +678,7 @@ function ImageAccessibilityContent() {
           extractedVisibleText,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to apply image edit.");
-      }
+      const data = await readJsonSafe(res, "Failed to apply image edit.");
       setSupplementaryDataUrl(data.supplementaryDataUrl || null);
       setAfterVerification(data.afterVerification || null);
       if (data.remediationPlan) setRemediationPlan(data.remediationPlan);
@@ -644,6 +703,7 @@ function ImageAccessibilityContent() {
     setSaveMessage(null);
 
     try {
+      const compactSupp = await compactDataUrl(supplementaryDataUrl, 2_200_000);
       const res = await fetch("/api/accessibility/image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -657,12 +717,11 @@ function ImageAccessibilityContent() {
           structuredRows,
           isDecorative,
           verified: finalVerified,
-          supplementaryDataUrl,
+          supplementaryDataUrl: compactSupp,
           afterVerification,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to save edits.");
+      await readJsonSafe(res, "Failed to save edits.");
       setSaveMessage(
         finalVerified
           ? "Saved and marked as Human Verified."
@@ -680,6 +739,10 @@ function ImageAccessibilityContent() {
     setExportingFormat("html");
     setError(null);
     try {
+      const [compactOriginal, compactSupp] = await Promise.all([
+        compactDataUrl(originalDataUrl, 1_300_000),
+        compactDataUrl(supplementaryDataUrl, 1_300_000),
+      ]);
       const res = await fetch("/api/accessibility/image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -694,12 +757,11 @@ function ImageAccessibilityContent() {
           structuredRows,
           isDecorative,
           verified,
-          originalDataUrl,
-          supplementaryDataUrl,
+          originalDataUrl: compactOriginal,
+          supplementaryDataUrl: compactSupp,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to export.");
+      const data = await readJsonSafe(res, "Failed to export.");
 
       const binary = atob(data.fileBase64);
       const bytes = new Uint8Array(binary.length);
@@ -731,6 +793,7 @@ function ImageAccessibilityContent() {
     setExportingFormat(fmt);
     setError(null);
     try {
+      const compactTarget = await compactDataUrl(src, 2_200_000);
       const res = await fetch("/api/accessibility/image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -742,12 +805,11 @@ function ImageAccessibilityContent() {
           altText,
           longDescription,
           isDecorative,
-          originalDataUrl,
-          supplementaryDataUrl,
+          originalDataUrl: supplementaryDataUrl ? null : compactTarget,
+          supplementaryDataUrl: supplementaryDataUrl ? compactTarget : null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to export image.");
+      const data = await readJsonSafe(res, "Failed to export image.");
 
       const binary = atob(data.fileBase64);
       const bytes = new Uint8Array(binary.length);
