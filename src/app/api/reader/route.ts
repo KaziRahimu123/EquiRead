@@ -664,16 +664,21 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
       let extractedText = "";
       let detectedTitle = fallbackTitle;
+      let detectedAltText = "";
+      let detectedLongDescription = "";
 
       try {
         const aiRes = await routeChat(
           [
             {
               role: "system",
-              content: `You are an OCR accessibility assistant. Read ALL visible text from the uploaded/captured photo in natural top-to-bottom reading order, preserving headings (## ), lists (- ), numbers, dates, and facts verbatim.
+              content: `You are an OCR and image-accessibility assistant. Read ALL visible text from the uploaded/captured photo in natural top-to-bottom reading order, preserving headings (## ), lists (- ), numbers, dates, and facts verbatim (use commas or colons instead of raw "|" pipes unless forming a real table).
+Also write concise, accurate alternative text (<125 characters) and a clear 2-3 sentence detailed description of what the image shows.
 Return ONLY valid JSON:
 {
   "title": "Short descriptive title for the photographed content",
+  "altText": "Concise alt text under 125 characters describing the image",
+  "longDescription": "Clear 2-3 sentence description of the visual subject and key information shown in the image.",
   "originalText": "Exact verbatim transcription of all visible text in reading order, with paragraphs separated by blank lines."
 }`,
             },
@@ -682,7 +687,7 @@ Return ONLY valid JSON:
               content: [
                 {
                   type: "input_text",
-                  text: "Extract all visible text from this photo verbatim.",
+                  text: "Extract all visible text from this photo verbatim and generate accurate altText and longDescription.",
                 },
                 {
                   type: "input_image",
@@ -701,9 +706,13 @@ Return ONLY valid JSON:
         const match = /\{[\s\S]*\}/.exec(cleaned);
         const parsed = JSON.parse(match ? match[0] : cleaned) as {
           title?: string;
+          altText?: string;
+          longDescription?: string;
           originalText?: string;
         };
         if (parsed.title?.trim()) detectedTitle = parsed.title.trim();
+        if (parsed.altText?.trim()) detectedAltText = parsed.altText.trim();
+        if (parsed.longDescription?.trim()) detectedLongDescription = parsed.longDescription.trim();
         if (parsed.originalText?.trim()) extractedText = parsed.originalText.trim();
       } catch {
         const { runDeterministicOcr } = await import("@/lib/image-remediation/deterministic");
@@ -724,6 +733,8 @@ Return ONLY valid JSON:
 
       return NextResponse.json({
         title: detectedTitle,
+        altText: detectedAltText || null,
+        longDescription: detectedLongDescription || null,
         sourceUrl: null,
         websitePreviewUrl: null,
         originalText: extractedText,
