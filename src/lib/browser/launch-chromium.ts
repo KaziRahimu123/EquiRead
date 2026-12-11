@@ -24,10 +24,11 @@ export async function launchChromiumBrowser(): Promise<Browser> {
   ]);
 
   const chromiumPkg = sparticuz.default;
+  chromiumPkg.setGraphicsMode = false;
   const executablePath = await chromiumPkg.executablePath();
 
   return await pwChromium.launch({
-    args: chromiumPkg.args,
+    args: [...chromiumPkg.args, "--disable-dev-shm-usage"],
     executablePath,
     headless: true,
   });

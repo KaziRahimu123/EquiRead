@@ -731,8 +731,15 @@ export default function WebsiteAccessibilityPage() {
       });
 
       if (!res.ok) {
-        const data = (await res.json()) as { error?: string };
-        throw new Error(data.error ?? `Server error ${res.status}`);
+        const rawText = await res.text();
+        let errMsg = `Server error ${res.status}`;
+        try {
+          const parsed = JSON.parse(rawText) as { error?: string };
+          if (parsed.error) errMsg = parsed.error;
+        } catch {
+          if (rawText.trim()) errMsg = `Server error ${res.status}: ${rawText.slice(0, 140)}`;
+        }
+        throw new Error(errMsg);
       }
 
       const data = (await res.json()) as ScanResult;

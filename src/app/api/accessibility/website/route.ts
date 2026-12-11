@@ -1132,10 +1132,11 @@ async function runPlaywrightAxeScan(
       nodeContexts
     );
 
+    const isVercel = Boolean(process.env.VERCEL);
     const spotlightMap = await captureElementSpotlights(
       page,
       mapped.map((f) => f.selector || ""),
-      isMainPage ? 35 : 30
+      isMainPage ? (isVercel ? 15 : 35) : (isVercel ? 5 : 30)
     );
 
     const renderedHtml =
@@ -2017,10 +2018,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         }
       };
 
+      const isVercel = Boolean(process.env.VERCEL);
       const embeddedLinks = extractEmbeddedSameOriginLinks(
         mainScan.htmlForLinks,
         targetUrl,
-        20
+        isVercel ? 6 : 20
       );
       const scannedUrlSet = new Set<string>([
         targetUrl.replace(/\/$/, ""),
@@ -2035,27 +2037,29 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       appendBatchResults(batchResults);
 
       // Depth 2: also scan unique same-site links embedded inside the linked pages
-      const depth2Links: string[] = [];
-      for (const sub of batchResults) {
-        if (!sub.discoveredLinks || sub.discoveredLinks.length === 0) continue;
-        for (const candidate of sub.discoveredLinks) {
-          if (depth2Links.length >= 12) break;
-          const clean = candidate.replace(/\/$/, "");
-          if (!scannedUrlSet.has(clean)) {
-            scannedUrlSet.add(clean);
-            depth2Links.push(candidate);
+      if (!isVercel) {
+        const depth2Links: string[] = [];
+        for (const sub of batchResults) {
+          if (!sub.discoveredLinks || sub.discoveredLinks.length === 0) continue;
+          for (const candidate of sub.discoveredLinks) {
+            if (depth2Links.length >= 12) break;
+            const clean = candidate.replace(/\/$/, "");
+            if (!scannedUrlSet.has(clean)) {
+              scannedUrlSet.add(clean);
+              depth2Links.push(candidate);
+            }
           }
+          if (depth2Links.length >= 12) break;
         }
-        if (depth2Links.length >= 12) break;
-      }
 
-      if (depth2Links.length > 0) {
-        const depth2Results = await scanEmbeddedUrlsWithSharedBrowser(
-          depth2Links,
-          level,
-          sharedChromeKeys
-        );
-        appendBatchResults(depth2Results);
+        if (depth2Links.length > 0) {
+          const depth2Results = await scanEmbeddedUrlsWithSharedBrowser(
+            depth2Links,
+            level,
+            sharedChromeKeys
+          );
+          appendBatchResults(depth2Results);
+        }
       }
     }
 
