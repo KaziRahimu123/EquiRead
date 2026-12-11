@@ -14,8 +14,14 @@ const nextConfig: NextConfig = {
     "jsdom",
   ],
   outputFileTracingIncludes: {
-    "/api/accessibility/website": ["./node_modules/@sparticuz/chromium/**/*"],
-    "/api/reader": ["./node_modules/@sparticuz/chromium/**/*"],
+    "/api/accessibility/website": [
+      "./node_modules/@sparticuz/chromium/**/*",
+      "./node_modules/playwright-core/**/*",
+    ],
+    "/api/reader": [
+      "./node_modules/@sparticuz/chromium/**/*",
+      "./node_modules/playwright-core/**/*",
+    ],
   },
   experimental: {
     proxyClientMaxBodySize: "50mb",
