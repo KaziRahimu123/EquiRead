@@ -1100,10 +1100,11 @@ async function extractFromPdf(buffer: Buffer): Promise<{
     extractPdfFigurePages(buffer, parsedPdfData),
   ]);
 
+  const maxImagesForEnv = process.env.VERCEL ? 4 : MAX_IMAGES;
   const combinedImages: EmbeddedImage[] = [
     ...pageFigures.figureImages,
     ...rasterImages,
-  ].slice(0, MAX_IMAGES);
+  ].slice(0, maxImagesForEnv);
 
   if (combinedImages.length > 0) {
     const unplacedImages: EmbeddedImage[] = [];
@@ -4070,6 +4071,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       console.error("[document-remediation] audit persist failed:", err);
     }
 
+    const rawBase64 = outBuffer.toString("base64");
+    const safeFileBase64 =
+      rawBase64.length + editableHtml.length > 3_500_000 ? "" : rawBase64;
+
     return NextResponse.json({
       auditId,
       documentTitle: structured.documentTitle,
@@ -4078,7 +4083,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       outputFormat: outExt.toUpperCase(),
       downloadFileName,
       mimeType,
-      fileBase64: outBuffer.toString("base64"),
+      fileBase64: safeFileBase64,
       pdfPageCount,
       editableHtml,
       complianceReport,
