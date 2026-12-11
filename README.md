@@ -6,8 +6,9 @@
 
 EquiRead is an AI-powered digital accessibility platform that transforms websites, documents, and visual media into more accessible experiences through deterministic accessibility testing, standards-grounded AI, human-in-the-loop remediation, and personalized reading.
 
-**[Live Application](https://equiread.vercel.app) · [Mobile Repository](https://github.com/KaziRahimu123/EquiRead_Mobile_App) · [Judge's Quick Guide](./JUDGE.md)**
+[Live Application](https://equiread.vercel.app)
 
+Demo: https://www.youtube.com/watch?v=41Q9-m-ichw
 ---
 
 ## The Problem
@@ -258,136 +259,8 @@ EquiRead follows six core principles:
 
 AI-generated content may contain inaccuracies. Formal WCAG and PDF/UA conformance requires independent evaluation.
 
----
 
-## Getting Started
 
-### Web Application
-
-Clone the repository:
-
-```bash
-git clone https://github.com/KaziRahimu123/EquiRead.git
-cd EquiRead
-```
-
-Install dependencies and Playwright:
-
-```bash
-npm ci
-npx playwright install chromium
-```
-
-Configure environment variables:
-
-```bash
-cp .env.example .env.local
-```
-
-Configure the required credentials:
-
-- IBM watsonx.ai
-- GPT API
-- Supabase
-- Auth0
-
-Apply the SQL migrations located in:
-
-```text
-supabase/migrations/
-```
-
-Start the development server:
-
-```bash
-npm run dev
-```
-
-Open [http://localhost:3000](http://localhost:3000).
-
-Validate and build:
-
-```bash
-npm run lint
-npm run build
-```
-
-### Mobile Application
-
-The mobile application is maintained in a separate repository:
-
-[EquiRead Mobile App](https://github.com/KaziRahimu123/EquiRead_Mobile_App)
-
-Refer to the mobile repository for environment configuration, Capacitor synchronization, and Xcode build instructions.
-
-Never commit API keys, private credentials, or environment secrets.
-
----
-
-## Project Structure
-
-```text
-EquiRead/
-├── public/                 # Screenshots and application assets
-├── scripts/                # Knowledge ingestion
-├── src/
-│   ├── app/                # Application pages and APIs
-│   ├── components/         # Shared UI and document editor
-│   ├── lib/
-│   │   ├── ai/             # Hybrid AI router
-│   │   ├── audits/         # Accessibility auditing
-│   │   ├── auth/           # Authentication
-│   │   ├── knowledge/      # Accessibility knowledge base
-│   │   ├── image-remediation/
-│   │   └── supabase/
-│   └── types/
-├── supabase/
-│   └── migrations/         # Database schemas and standards
-├── .env.example
-├── AGENTS.md
-├── JUDGE.md
-└── README.md
-```
-
----
-
-## Limitations and Future Development
-
-- Independent WCAG and PDF/UA conformance validation.
-- Expanded automated testing and published performance benchmarks.
-- Improved document reconstruction and chart data verification.
-- Expanded multilingual accessibility support.
-- Additional mobile and screen-reader interoperability testing.
-- User-centered accessibility and usability evaluation.
-
-EquiRead does not claim independently validated accessibility certification or measured user-impact statistics.
-
----
-
-## Competition Submission
-
-| Information | Details |
-|---|---|
-| Competition | IBM AI Builders Challenge North America 2026 |
-| Category | AI for Good |
-| Project | EquiRead |
-| Development Platform | IBM Bob |
-| IBM AI Infrastructure | IBM Granite and watsonx.ai |
-| Web Application | [equiread.vercel.app](https://equiread.vercel.app) |
-| Mobile Repository | [EquiRead Mobile App](https://github.com/KaziRahimu123/EquiRead_Mobile_App) |
-| Judge's Guide | [JUDGE.md](./JUDGE.md) |
-
----
-
-## Acknowledgments
-
-- [IBM Bob](https://bob.ibm.com/)
-- [IBM Granite](https://www.ibm.com/granite)
-- [IBM watsonx.ai](https://www.ibm.com/products/watsonx-ai)
-- [IBM Carbon Design System](https://carbondesignsystem.com/)
-- [W3C Web Accessibility Initiative](https://www.w3.org/WAI/)
-
----
 
 <p align="center">
   <strong>EQUIREAD — Accessible by Design.</strong>
