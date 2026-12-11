@@ -736,6 +736,9 @@ async function ocrScannedPdfPages(buffer: Buffer): Promise<{
 }> {
   const pageTextsMap = new Map<number, string>();
   const figurePageAltMap = new Map<number, string>();
+  if (process.env.VERCEL) {
+    return { fullText: "", pageTexts: pageTextsMap, figurePageAltMap };
+  }
   try {
     const { PDFParse } = await import("pdf-parse");
     const parser = new PDFParse({ data: buffer });
@@ -868,6 +871,9 @@ async function extractPdfFigurePages(
 }> {
   const figurePageAltMap = new Map<number, string>();
   const figureImages: EmbeddedImage[] = [];
+  if (process.env.VERCEL) {
+    return { figurePageAltMap, figureImages };
+  }
   const targetPages = detectFigureCandidatePages(pdfData);
   if (targetPages.length === 0) {
     return { figurePageAltMap, figureImages };
@@ -997,6 +1003,9 @@ async function extractPdfFigurePages(
 async function extractEmbeddedPdfImages(
   buffer: Buffer
 ): Promise<EmbeddedImage[]> {
+  if (process.env.VERCEL) {
+    return [];
+  }
   try {
     const { PDFParse } = await import("pdf-parse");
     const parser = new PDFParse({ data: buffer });
