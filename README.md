@@ -6,16 +6,6 @@
 
 EquiRead is an AI-powered digital accessibility platform that transforms websites, documents, and visual media into more accessible experiences through deterministic accessibility testing, standards-grounded AI, human-in-the-loop remediation, and personalized reading.
 
-Built for the **IBM AI Builders Challenge North America 2026 — AI for Good**.
-
-![IBM Bob](https://img.shields.io/badge/IBM-Bob-054ADA)
-![IBM Granite](https://img.shields.io/badge/IBM-Granite-6929C4)
-![watsonx.ai](https://img.shields.io/badge/IBM-watsonx.ai-0062FF)
-![Next.js](https://img.shields.io/badge/Next.js-000000)
-![TypeScript](https://img.shields.io/badge/TypeScript-3178C6)
-![iOS](https://img.shields.io/badge/iOS-Mobile-000000)
-![Vercel](https://img.shields.io/badge/Deployed_on-Vercel-000000)
-
 **[Live Application](https://equiread.vercel.app) · [Mobile Repository](https://github.com/KaziRahimu123/EquiRead_Mobile_App) · [Judge's Quick Guide](./JUDGE.md)**
 
 ---
