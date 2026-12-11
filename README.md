@@ -54,9 +54,8 @@ EquiRead bridges the gap between accessibility detection, remediation, and indep
 
 ### Mobile Application
 
-EquiRead extends its accessibility experience to mobile devices through an Ionic and Capacitor application, developed and tested for iOS using Xcode.
-
-The mobile application brings personalized reading, camera-based content capture, Text-to-Speech, and accessibility-oriented workflows into a mobile-first experience.
+We also are working towards creating an application. With IBM Bob serving as our agentic platform, we are relying on Xcode to compile and test EquiRead directly on a physical iPhone; any issues discovered during testing are then fed back into IBM Bob for debugging
+Our future goal is to transform EquiRead’s web platform into a mobile application.
 
 <p align="center">
   <img src="./public/Equiread_Mobile_App_Pic_1.webp" alt="EquiRead mobile application screenshot 1" width="31%">
