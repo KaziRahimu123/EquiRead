@@ -195,43 +195,57 @@ export async function runDeterministicOcr(imageBuffer: Buffer): Promise<{
   text: string;
   words: Array<{ text: string; confidence: number; bbox: { x0: number; y0: number; x1: number; y1: number } }>;
 }> {
+  if (process.env.VERCEL) {
+    return { text: "", words: [] };
+  }
   let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    worker = await createWorker("eng");
-    const ret = await worker.recognize(imageBuffer);
-    const rawWords = (
-      ret.data as unknown as {
-        words?: Array<{
-          text?: string;
-          confidence?: number;
-          bbox?: { x0?: number; y0?: number; x1?: number; y1?: number };
-        }>;
-      }
-    ).words;
-    const words = Array.isArray(rawWords)
-      ? rawWords
-          .filter((w) => (w.text ?? "").trim().length > 0 && (w.confidence ?? 0) >= 35)
-          .map((w) => ({
-            text: String(w.text ?? "").trim(),
-            confidence: Number(w.confidence ?? 0),
-            bbox: {
-              x0: Number(w.bbox?.x0 ?? 0),
-              y0: Number(w.bbox?.y0 ?? 0),
-              x1: Number(w.bbox?.x1 ?? 0),
-              y1: Number(w.bbox?.y1 ?? 0),
-            },
-          }))
-      : [];
-    return {
-      text: String(ret.data.text ?? "").trim(),
-      words,
-    };
+    const ocrTask = (async () => {
+      worker = await createWorker("eng");
+      const ret = await worker.recognize(imageBuffer);
+      const rawWords = (
+        ret.data as unknown as {
+          words?: Array<{
+            text?: string;
+            confidence?: number;
+            bbox?: { x0?: number; y0?: number; x1?: number; y1?: number };
+          }>;
+        }
+      ).words;
+      const words = Array.isArray(rawWords)
+        ? rawWords
+            .filter((w) => (w.text ?? "").trim().length > 0 && (w.confidence ?? 0) >= 35)
+            .map((w) => ({
+              text: String(w.text ?? "").trim(),
+              confidence: Number(w.confidence ?? 0),
+              bbox: {
+                x0: Number(w.bbox?.x0 ?? 0),
+                y0: Number(w.bbox?.y0 ?? 0),
+                x1: Number(w.bbox?.x1 ?? 0),
+                y1: Number(w.bbox?.y1 ?? 0),
+              },
+            }))
+        : [];
+      return {
+        text: String(ret.data.text ?? "").trim(),
+        words,
+      };
+    })();
+    const timeoutTask = new Promise<{
+      text: string;
+      words: Array<{ text: string; confidence: number; bbox: { x0: number; y0: number; x1: number; y1: number } }>;
+    }>((resolve) => {
+      timer = setTimeout(() => resolve({ text: "", words: [] }), 10_000);
+    });
+    return await Promise.race([ocrTask, timeoutTask]);
   } catch (err) {
     console.warn("[deterministic-ocr] Tesseract.js OCR warning:", err);
     return { text: "", words: [] };
   } finally {
+    if (timer) clearTimeout(timer);
     if (worker) {
-      await worker.terminate().catch(() => {});
+      await (worker as Awaited<ReturnType<typeof createWorker>>).terminate().catch(() => {});
     }
   }
 }

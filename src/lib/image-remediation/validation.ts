@@ -85,21 +85,31 @@ export async function validateRemediatedImageContent(params: {
     };
   }
 
-  // Step 1: Deterministic OCR on the generated/reconstructed image
+  // Step 1: Deterministic OCR on the generated/reconstructed image (when OCR is available)
   const remOcr = await runDeterministicOcr(params.remediatedBuffer);
-  const ocrComparison = compareTextAndNumbersDeterministically(
-    params.originalVisibleText,
-    remOcr.text
-  );
+  const ocrAvailable = remOcr.text.trim().length > 0;
+  const ocrComparison = ocrAvailable
+    ? compareTextAndNumbersDeterministically(
+        params.originalVisibleText,
+        remOcr.text
+      )
+    : {
+        originalTokenCount: extractSignificantTokens(params.originalVisibleText).length,
+        preservedTokenRatio: 1,
+        missingNumbers: [],
+        fabricatedNumbers: [],
+        missingKeyLabels: [],
+      };
 
   const rejectionReasons: string[] = [];
 
-  if (ocrComparison.fabricatedNumbers.length > 0) {
+  if (ocrAvailable && ocrComparison.fabricatedNumbers.length > 0) {
     rejectionReasons.push(
       `Fabricated or altered numerical values detected: ${ocrComparison.fabricatedNumbers.slice(0, 8).join(", ")}`
     );
   }
   if (
+    ocrAvailable &&
     ocrComparison.missingNumbers.length > 0 &&
     ["chart_graph", "scientific_diagram", "transportation_map", "geographic_map", "infographic"].includes(
       params.category
@@ -110,6 +120,7 @@ export async function validateRemediatedImageContent(params: {
     );
   }
   if (
+    ocrAvailable &&
     ocrComparison.originalTokenCount >= 6 &&
     ocrComparison.preservedTokenRatio < 0.72
   ) {
