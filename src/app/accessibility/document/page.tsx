@@ -100,7 +100,9 @@ async function readJsonResponse<T = Record<string, unknown>>(
     const errMsg =
       data && typeof data.error === "string" && data.error.trim()
         ? data.error
-        : `${fallbackError} (HTTP ${res.status})`;
+        : raw.trim()
+          ? `${fallbackError} (HTTP ${res.status}): ${raw.trim().slice(0, 140)}`
+          : `${fallbackError} (HTTP ${res.status})`;
     throw new Error(errMsg);
   }
   if (!data) {

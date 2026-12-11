@@ -22,6 +22,11 @@ const nextConfig: NextConfig = {
       "./node_modules/@sparticuz/chromium/**/*",
       "./node_modules/playwright-core/**/*",
     ],
+    "/api/accessibility/document": [
+      "./node_modules/pdf-parse/**/*",
+      "./node_modules/pdfjs-dist/**/*",
+      "./node_modules/jsdom/**/*",
+    ],
   },
   experimental: {
     proxyClientMaxBodySize: "50mb",
