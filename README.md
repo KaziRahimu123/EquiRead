@@ -8,17 +8,13 @@ EquiRead is an AI-powered digital accessibility platform that transforms website
 
 [Live Application](https://equiread.vercel.app)
 
-Demo: https://www.youtube.com/watch?v=41Q9-m-ichw
+Video Demo: https://www.youtube.com/watch?v=41Q9-m-ichw
 
 ## The Problem
 
 Digital information remains inaccessible to many individuals with visual, cognitive, and reading disabilities.
 
-- Websites contain accessibility barriers.
-- Documents lack proper semantic structure and reading order.
-- Charts, diagrams, and images lack meaningful accessible alternatives.
-- Complex language creates barriers to comprehension.
-- Existing accessibility tools often identify problems without providing actionable solutions.
+Over 2.2 billion people globally live with vision impairment, yet 95.9% of top websites still fail basic accessibility checks—and in U.S. public schools, only 14% of districts are ready while 88% of major audited districts failed on fundamentals like color contrast, missing image descriptions, and unreadable scanned PDFs. When handouts, websites, and classroom visuals cannot be read by screen readers or adapted for dyslexia, students and parents with disabilities are locked out of everyday education. Even after the U.S. Justice Department gave schools one extra year until April 2027, existing tools only hand teachers confusing lists of technical errors instead of actually fixing their content.
 
 EquiRead bridges the gap between accessibility detection, remediation, and independent access to information.
 
@@ -33,8 +29,6 @@ EquiRead bridges the gap between accessibility detection, remediation, and indep
 | [Universal Easy-Read Reader](https://equiread.vercel.app/reader) | Personalized reading levels, synchronized website navigation, click-to-read, Text-to-Speech, and photo-based content extraction. |
 | [Accessibility Dashboard](https://equiread.vercel.app/dashboard) | Centralized accessibility reports, historical audits, processed content, and user preferences. |
 
-
-## Product Showcase
 
 ### Web Application
 
