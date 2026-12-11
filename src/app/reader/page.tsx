@@ -647,9 +647,12 @@ export default function UniversalReaderPage() {
       setShowWebsitePreview(true);
       if (data.websiteSnapshotHtml) {
         setSettingsOpen(false);
+      } else {
+        setSettingsOpen(true);
       }
       setPhotoPreviewUrl(null);
       setUploadedDocName(null);
+    setSettingsOpen(true);
       setOriginalText(data.originalText || "");
       if (shouldSimplify) {
         setSimplifiedCache({
@@ -766,9 +769,12 @@ export default function UniversalReaderPage() {
       setShowWebsitePreview(true);
       if (data.websiteSnapshotHtml) {
         setSettingsOpen(false);
+      } else {
+        setSettingsOpen(true);
       }
       setPhotoPreviewUrl(null);
       setUploadedDocName(null);
+    setSettingsOpen(true);
       setOriginalText(data.originalText || trimmed);
       if (shouldSimplify) {
         setSimplifiedCache({
@@ -800,6 +806,7 @@ export default function UniversalReaderPage() {
     setWebsiteSnapshotHtml(null);
     setPhotoPreviewUrl(null);
     setUploadedDocName(file.name);
+    setSettingsOpen(true);
     setSimplifiedCache({});
 
     try {
@@ -842,6 +849,7 @@ export default function UniversalReaderPage() {
     setWebsitePreviewUrl(null);
     setWebsiteSnapshotHtml(null);
     setUploadedDocName(null);
+    setSettingsOpen(true);
     setSimplifiedCache({});
 
     const reader = new FileReader();
@@ -1448,6 +1456,7 @@ export default function UniversalReaderPage() {
                           setWebsitePreviewUrl(null);
                           setWebsiteSnapshotHtml(null);
                           setUploadedDocName(null);
+    setSettingsOpen(true);
                           setOriginalText("");
                           setSimplifiedCache({});
                           setPhotoPreviewUrl(null);
@@ -1687,14 +1696,27 @@ export default function UniversalReaderPage() {
                           : READING_LEVEL_LABELS[viewMode]}
                       </Tag>
                     </div>
-                    <Button
-                      kind="ghost"
-                      size="sm"
-                      renderIcon={Copy}
-                      onClick={() => void handleCopyText()}
-                    >
-                      {copied ? "Copied!" : "Copy Text"}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSettingsOpen((prev) => !prev)}
+                        style={{
+                          borderColor: currentTheme.border,
+                          color: currentTheme.link,
+                        }}
+                        className="border px-2.5 py-1 text-xs font-medium hover:opacity-80"
+                      >
+                        {settingsOpen ? "Hide Settings (Wide View)" : "Show Settings"}
+                      </button>
+                      <Button
+                        kind="ghost"
+                        size="sm"
+                        renderIcon={Copy}
+                        onClick={() => void handleCopyText()}
+                      >
+                        {copied ? "Copied!" : "Copy Text"}
+                      </Button>
+                    </div>
                   </div>
 
                   {sourceUrl && (
@@ -1728,17 +1750,6 @@ export default function UniversalReaderPage() {
                             ← Back
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => setSettingsOpen((prev) => !prev)}
-                          style={{
-                            borderColor: currentTheme.border,
-                            color: currentTheme.link,
-                          }}
-                          className="border px-2.5 py-1 text-xs font-medium hover:opacity-80"
-                        >
-                          {settingsOpen ? "Hide Settings (Wide View)" : "Show Settings"}
-                        </button>
                         {(websiteSnapshotHtml || websitePreviewUrl) && (
                           <button
                             type="button"
