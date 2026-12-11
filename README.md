@@ -78,8 +78,6 @@ The mobile application brings personalized reading, camera-based content capture
   <img src="./public/Equiread_Mobile_App_Pic_3.webp" alt="EquiRead mobile application screenshot 3" width="31%">
 </p>
 
-**[Explore the Mobile Application Repository](https://github.com/KaziRahimu123/EquiRead_Mobile_App)**
-
 ---
 
 ## Built with IBM Bob
