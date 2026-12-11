@@ -2,8 +2,6 @@
 
 # EQUIREAD
 
-**Accessible by Design — Making digital information accessible, understandable, and inclusive.**
-
 EquiRead is an AI-powered digital accessibility platform that transforms websites, documents, and visual media into more accessible experiences through deterministic accessibility testing, standards-grounded AI, human-in-the-loop remediation, and personalized reading.
 
 Built for the **IBM AI Builders Challenge North America 2026 — AI for Good**.
