@@ -87,7 +87,7 @@ IBM Bob supported the engineering of:
 - Auth0 authentication and Supabase integration.
 - Cross-platform mobile development and Xcode integration.
 
-IBM Bob serves as the AI-assisted development environment, while IBM Granite and complementary GPT models power runtime intelligence.
+IBM Bob serves as the AI-assisted development environment
 
 ---
 
@@ -117,8 +117,6 @@ The centralized [AI Router](./src/lib/ai/router.ts) supports:
 - Provider fallback and request timeouts.
 - Multimodal request handling.
 - Provider, model, and token usage logging.
-
-Production model selection depends on the deployed environment configuration.
 
 ---
 
@@ -159,22 +157,6 @@ flowchart TD
 
 Individual workflows follow different processing paths depending on input type and task requirements.
 
----
-
-## Accessibility Standards
-
-EquiRead incorporates verified accessibility criteria, rule mappings, official source references, and standards-informed processing.
-
-| Standard | Application |
-|---|---|
-| [WCAG 2.1](https://www.w3.org/TR/WCAG21/) | Website accessibility evaluation. |
-| [WCAG 2.2](https://www.w3.org/TR/WCAG22/) | Updated accessibility criteria and semantic web content. |
-| PDF/UA — ISO 14289 | Tagged PDF structure and logical reading order. |
-| OOXML — ISO/IEC 29500 | Semantic Word document structures. |
-
-The knowledge base uses PostgreSQL retrieval to provide relevant accessibility context, with pgvector infrastructure supporting future retrieval expansion.
-
-Automated accessibility findings and generated outputs require independent validation before formal conformance can be claimed.
 
 ---
 
@@ -208,7 +190,7 @@ Automated accessibility findings and generated outputs require independent valid
 
 ---
 
-## AI for Good — Social Impact
+## Bob Challenge AI for Good — Track
 
 EquiRead supports equitable access to educational, professional, and public digital information.
 
@@ -222,20 +204,7 @@ EquiRead supports equitable access to educational, professional, and public digi
 
 EquiRead aims to enable individuals to independently access information while helping content creators identify and reduce accessibility barriers.
 
----
-
-## Responsible AI
-
-EquiRead follows six core principles:
-
-- Human review and control over AI-generated outputs.
-- Deterministic verification where technically applicable.
-- Standards-informed accessibility recommendations.
-- Preservation of essential source information.
-- Transparency regarding AI limitations and uncertainty.
-- User autonomy through personalized accessibility settings.
-
-AI-generated content may contain inaccuracies. Formal WCAG and PDF/UA conformance requires independent evaluation.
+-
 
 
 
