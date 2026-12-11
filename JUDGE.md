@@ -5,7 +5,7 @@ Welcome! Follow these 5 quick steps to test **EquiRead** on the live app in unde
 ---
 
 ### Step 1: Open the Live Application
-Visit **[YOUR_LIVE_APP_URL](https://equiread.vercel.app/)** and sign in via Auth0 (or watch the **[Demo Video](https://www.youtube.com/watch?v=41Q9-m-ichw)**).
+Visit **[EquiRead_Website](https://equiread.vercel.app/)** and sign in via Auth0 (or watch the **[Demo Video](https://www.youtube.com/watch?v=41Q9-m-ichw)**).
 
 ### Step 2: Run a Website Accessibility Audit (`/accessibility/website`)
 Enter any live webpage URL (for example, `https://www.citytech.cuny.edu/` or `https://www.ibm.com/us-en`) and run a **WCAG 2.1 / 2.2** audit powered by **Playwright + axe-core**. Inspect element-level barriers, contrast ratios, and remediation guidance.
