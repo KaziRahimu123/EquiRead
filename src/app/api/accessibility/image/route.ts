@@ -11,7 +11,6 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import OpenAI, { toFile } from "openai";
-import DOMPurify from "isomorphic-dompurify";
 import sharp from "sharp";
 import { routeChat, openAiSafeFetch } from "@/lib/ai/router";
 import { sanitizeAiOutput } from "@/lib/knowledge/citations";

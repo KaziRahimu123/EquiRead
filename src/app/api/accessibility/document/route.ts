@@ -56,11 +56,12 @@ import { sanitizeAiOutput } from "@/lib/knowledge/citations";
 import {
   getDocumentKnowledgeContext,
   validateDocumentHtmlCompliance,
+  type DocumentComplianceReport,
 } from "@/lib/knowledge/document-compliance";
+import { sanitizeDocumentHtml } from "@/lib/knowledge/sanitize-html";
 import { auth0 } from "@/lib/auth0";
 import { getCurrentRole } from "@/lib/auth/authorization";
 import { createAdminClient } from "@/lib/supabase/server";
-import DOMPurify from "isomorphic-dompurify";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -1408,34 +1409,37 @@ function ensureTableHasHeader(rows: string[][]): string[][] {
 }
 
 function sanitizeSectionRecord(sec: StructuredSection): StructuredSection {
-  const rawHeading = cleanTextLine(sec.heading || "Section");
+  const rawHeading = cleanTextLine(
+    typeof sec.heading === "string" ? sec.heading : "Section"
+  );
   const normalizedHeading = rawHeading
     ? rawHeading.charAt(0).toUpperCase() + rawHeading.slice(1)
     : "Section";
+  const paragraphs = Array.isArray(sec.paragraphs)
+    ? sec.paragraphs.map((p) => cleanTextLine(String(p ?? ""))).filter(Boolean)
+    : [];
+  const bullets = Array.isArray(sec.bullets)
+    ? sec.bullets.map((b) => cleanTextLine(String(b ?? ""))).filter(Boolean)
+    : [];
+  const orderedItems = Array.isArray(sec.orderedItems)
+    ? sec.orderedItems.map((o) => cleanTextLine(String(o ?? ""))).filter(Boolean)
+    : [];
+  const rawTableRows = Array.isArray(sec.tableRows)
+    ? sec.tableRows
+        .filter((r) => Array.isArray(r))
+        .map((r) => r.map((c) => String(c ?? "")))
+    : [];
+  const images = Array.isArray(sec.images) ? sec.images : [];
   return {
     level: sec.level === 3 ? 3 : 2,
     heading: normalizedHeading,
-    paragraphs: (sec.paragraphs ?? [])
-      .map((p) => cleanTextLine(p))
-      .filter(Boolean),
-    ...(sec.bullets && sec.bullets.length > 0
-      ? {
-        bullets: sec.bullets
-          .map((b) => cleanTextLine(b))
-          .filter(Boolean),
-      }
+    paragraphs,
+    ...(bullets.length > 0 ? { bullets } : {}),
+    ...(orderedItems.length > 0 ? { orderedItems } : {}),
+    ...(rawTableRows.length > 0
+      ? { tableRows: ensureTableHasHeader(rawTableRows) }
       : {}),
-    ...(sec.orderedItems && sec.orderedItems.length > 0
-      ? {
-        orderedItems: sec.orderedItems
-          .map((o) => cleanTextLine(o))
-          .filter(Boolean),
-      }
-      : {}),
-    ...(sec.tableRows && sec.tableRows.length > 0
-      ? { tableRows: ensureTableHasHeader(sec.tableRows) }
-      : {}),
-    ...(sec.images && sec.images.length > 0 ? { images: sec.images } : {}),
+    ...(images.length > 0 ? { images } : {}),
     ...(sec.pageBreakBefore ? { pageBreakBefore: true } : {}),
   };
 }
@@ -3642,10 +3646,7 @@ function buildStandaloneEditedHtml(
   editedHtml: string,
   title: string
 ): Buffer {
-  const sanitizedBody = DOMPurify.sanitize(editedHtml, {
-    USE_PROFILES: { html: true },
-    ADD_ATTR: ["scope", "aria-label", "aria-labelledby", "role", "lang", "style", "data-eq-page-break"],
-  });
+  const sanitizedBody = sanitizeDocumentHtml(editedHtml);
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -3736,6 +3737,29 @@ function asFindingsRecord(raw: unknown): Record<string, unknown> {
     : {};
 }
 
+async function safeValidateCompliance(
+  html: string,
+  title: string,
+  language = "en"
+): Promise<DocumentComplianceReport> {
+  try {
+    return await validateDocumentHtmlCompliance(html, title, language);
+  } catch (err) {
+    console.error("[document-remediation] compliance verification failed:", err);
+    return {
+      checkedAt: new Date().toISOString(),
+      standard: "WCAG 2.2 AA & PDF/UA ISO 14289-1",
+      passedCount: 0,
+      issueCount: 1,
+      checks: [],
+      policySources: [],
+      verificationStatus: "unverified",
+      verificationError:
+        "Automated compliance verification could not be completed. Document remains unverified; please run Check Compliance or review manually.",
+    };
+  }
+}
+
 export async function POST(req: NextRequest): Promise<NextResponse> {
   try {
     const contentType = req.headers.get("content-type") || "";
@@ -3748,7 +3772,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         const title =
           String(body.title ?? "Accessible Document").trim() ||
           "Accessible Document";
-        const complianceReport = await validateDocumentHtmlCompliance(
+        const complianceReport = await safeValidateCompliance(
           editedHtml,
           title,
           "en"
@@ -3793,24 +3817,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           /<!--\s*PAGE_BREAK\s*-->/gi,
           '<hr data-eq-page-break="true" />'
         );
-        const sanitizedEditedHtml = DOMPurify.sanitize(withBreakMarkers, {
-          USE_PROFILES: { html: true },
-          ADD_ATTR: [
-            "scope",
-            "aria-label",
-            "aria-labelledby",
-            "role",
-            "lang",
-            "style",
-            "data-eq-page-break",
-          ],
-        });
+        const sanitizedEditedHtml = sanitizeDocumentHtml(withBreakMarkers);
 
         const structuredFromEdit = editedHtmlToDocStructure(
           sanitizedEditedHtml,
           title
         );
-        const complianceReport = await validateDocumentHtmlCompliance(
+        const complianceReport = await safeValidateCompliance(
           sanitizedEditedHtml,
           structuredFromEdit.documentTitle,
           structuredFromEdit.language
@@ -3969,6 +3982,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const documentTitle =
       rawTitle || cleanedFileTitle || "Accessible Document";
     const buffer = Buffer.from(await file.arrayBuffer());
+    if (buffer.length === 0) {
+      return NextResponse.json(
+        { error: "Uploaded file is empty." },
+        { status: 400 }
+      );
+    }
 
     let extracted: {
       structuredText: string;
@@ -3977,12 +3996,27 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       ocrPageTexts?: Map<number, string>;
       isScanned?: boolean;
     } = { structuredText: "", images: [] };
-    if (ext === "pdf") {
-      extracted = await extractFromPdf(buffer);
-    } else if (ext === "docx") {
-      extracted = await extractFromDocx(buffer);
-    } else if (ext === "html" || ext === "htm") {
-      extracted = extractFromHtml(buffer);
+    try {
+      if (ext === "pdf") {
+        extracted = await extractFromPdf(buffer);
+      } else if (ext === "docx") {
+        extracted = await extractFromDocx(buffer);
+      } else if (ext === "html" || ext === "htm") {
+        extracted = extractFromHtml(buffer);
+      }
+    } catch (extractErr) {
+      console.error("[document-remediation] file extraction error:", extractErr);
+      return NextResponse.json(
+        {
+          error:
+            ext === "pdf"
+              ? "Unable to read this PDF file. It may be corrupted, password-protected, or malformed."
+              : ext === "docx"
+                ? "Unable to read this Word (.docx) file. It may be corrupted or not a valid .docx archive."
+                : "Unable to read this HTML file.",
+        },
+        { status: 422 }
+      );
     }
 
     if (!extracted.structuredText.trim()) {
@@ -3996,34 +4030,41 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       extracted.images
     );
 
-    let outBuffer: Buffer;
-    let mimeType: string;
-    let outExt: string;
-    let pdfPageCount = 1;
+    let outBuffer: Buffer = Buffer.alloc(0);
+    const mimeType =
+      outputFormat === "html"
+        ? "text/html; charset=utf-8"
+        : outputFormat === "docx"
+          ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          : "application/pdf";
+    const outExt = outputFormat;
+    let pdfPageCount = 0;
+    let exportWarning: string | null = null;
 
-    if (outputFormat === "html") {
-      outBuffer = generateAccessibleHtml(structured);
-      mimeType = "text/html; charset=utf-8";
-      outExt = "html";
-    } else if (outputFormat === "docx") {
-      outBuffer = await generateAccessibleDocx(structured, layoutOpts);
-      mimeType =
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-      outExt = "docx";
-    } else {
-      outBuffer = await generateAccessiblePdf(structured, layoutOpts);
-      try {
-        const loadedPdf = await PDFDocument.load(outBuffer);
-        pdfPageCount = loadedPdf.getPageCount();
-      } catch {
-        pdfPageCount = 1;
+    try {
+      if (outputFormat === "html") {
+        outBuffer = generateAccessibleHtml(structured);
+      } else if (outputFormat === "docx") {
+        outBuffer = await generateAccessibleDocx(structured, layoutOpts);
+      } else {
+        outBuffer = await generateAccessiblePdf(structured, layoutOpts);
+        try {
+          const loadedPdf = await PDFDocument.load(outBuffer);
+          pdfPageCount = loadedPdf.getPageCount();
+        } catch {
+          pdfPageCount = 1;
+        }
       }
-      mimeType = "application/pdf";
-      outExt = "pdf";
+    } catch (exportErr) {
+      console.error("[document-remediation] initial export generation failed:", exportErr);
+      outBuffer = Buffer.alloc(0);
+      pdfPageCount = 0;
+      exportWarning =
+        "Document opened in the editor, but initial export preview generation failed. You can still edit and export from the toolbar.";
     }
 
     const editableHtml = buildEditableBodyHtml(structured);
-    const complianceReport = await validateDocumentHtmlCompliance(
+    const complianceReport = await safeValidateCompliance(
       editableHtml,
       structured.documentTitle,
       structured.language
@@ -4096,6 +4137,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       pdfPageCount,
       editableHtml,
       complianceReport,
+      exportWarning,
       userRole,
       sectionCount: structured.sections.length,
       executiveSummary: structured.executiveSummary,

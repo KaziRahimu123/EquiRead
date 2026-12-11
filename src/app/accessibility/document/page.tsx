@@ -51,6 +51,8 @@ interface ComplianceReport {
   issueCount: number;
   checks: PolicyCheck[];
   policySources: Array<{ name: string; baseUrl: string; jurisdiction: string }>;
+  verificationStatus?: "verified" | "unverified";
+  verificationError?: string;
 }
 
 interface SavedDocumentSummary {
@@ -1327,14 +1329,24 @@ function DocumentRemediationContent() {
                         <ChevronDown size={16} />
                       )}
                     </button>
-                    <Tag type="green" size="sm">
-                      {complianceReport.passedCount} Passed
+                    <Tag
+                      type={
+                        complianceReport.verificationStatus === "unverified"
+                          ? "red"
+                          : "green"
+                      }
+                      size="sm"
+                    >
+                      {complianceReport.verificationStatus === "unverified"
+                        ? "Unverified"
+                        : `${complianceReport.passedCount} Passed`}
                     </Tag>
-                    {complianceReport.issueCount > 0 && (
-                      <Tag type="warm-gray" size="sm">
-                        {complianceReport.issueCount} Potential Issue(s)
-                      </Tag>
-                    )}
+                    {complianceReport.issueCount > 0 &&
+                      complianceReport.verificationStatus !== "unverified" && (
+                        <Tag type="warm-gray" size="sm">
+                          {complianceReport.issueCount} Potential Issue(s)
+                        </Tag>
+                      )}
                   </div>
 
                   <Button
@@ -1350,6 +1362,18 @@ function DocumentRemediationContent() {
 
                 {complianceOpen && (
                   <div className="mt-4 flex flex-col gap-3 border-t border-[#e0e0e0] pt-4">
+                    {complianceReport.verificationStatus === "unverified" && (
+                      <InlineNotification
+                        kind="warning"
+                        lowContrast
+                        hideCloseButton
+                        title="Compliance verification could not be completed"
+                        subtitle={
+                          complianceReport.verificationError ||
+                          "This document has not been verified against accessibility policies."
+                        }
+                      />
+                    )}
                     {complianceReport.checks.map((chk) => (
                       <div
                         key={chk.criterionNumber}

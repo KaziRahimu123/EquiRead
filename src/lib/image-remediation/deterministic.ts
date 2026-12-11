@@ -1,7 +1,6 @@
 import sharp from "sharp";
 import Color from "colorjs.io";
 import { createWorker } from "tesseract.js";
-import { JSDOM } from "jsdom";
 import axe from "axe-core";
 import type {
   AxeValidationSummary,
@@ -392,6 +391,7 @@ export async function validateGeneratedHtmlWithAxe(
   htmlString: string
 ): Promise<AxeValidationSummary> {
   try {
+    const { JSDOM } = await import("jsdom");
     const dom = new JSDOM(htmlString, { runScripts: "dangerously" });
     const win = dom.window as unknown as {
       document: Document;

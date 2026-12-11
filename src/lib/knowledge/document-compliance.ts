@@ -41,6 +41,8 @@ export interface DocumentComplianceReport {
   issueCount: number;
   checks: DocumentPolicyCheck[];
   policySources: Array<{ name: string; baseUrl: string; jurisdiction: string }>;
+  verificationStatus?: "verified" | "unverified";
+  verificationError?: string;
 }
 
 let cachedKnowledgeContext: {
@@ -360,5 +362,6 @@ export async function validateDocumentHtmlCompliance(
     issueCount,
     checks,
     policySources,
+    verificationStatus: "verified",
   };
 }
