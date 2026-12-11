@@ -3,6 +3,7 @@ import * as cheerio from "cheerio";
 import mammoth from "mammoth";
 import PDFParser from "pdf2json";
 import { routeChat } from "@/lib/ai/router";
+import { launchChromiumBrowser } from "@/lib/browser/launch-chromium";
 import { sanitizeAiOutput } from "@/lib/knowledge/citations";
 import { getCriterionByNumber } from "@/lib/knowledge/retrieval";
 
@@ -431,8 +432,7 @@ async function fetchReadableHtml(
   // Use Playwright first for full dynamic JS rendering (events, stats, SPAs) + TLS tolerance,
   // and capture a viewport screenshot for the visual preview alongside Easy-Read mode.
   try {
-    const { chromium } = await import("playwright");
-    const browser = await chromium.launch({ headless: true });
+    const browser = await launchChromiumBrowser();
     try {
       const context = await browser.newContext({
         ignoreHTTPSErrors: true,

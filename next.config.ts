@@ -3,6 +3,8 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   serverExternalPackages: [
     "playwright",
+    "playwright-core",
+    "@sparticuz/chromium",
     "axe-core",
     "pdf2json",
     "pdf-parse",
@@ -11,6 +13,10 @@ const nextConfig: NextConfig = {
     "tesseract.js",
     "jsdom",
   ],
+  outputFileTracingIncludes: {
+    "/api/accessibility/website": ["./node_modules/@sparticuz/chromium/**/*"],
+    "/api/reader": ["./node_modules/@sparticuz/chromium/**/*"],
+  },
   experimental: {
     proxyClientMaxBodySize: "50mb",
   },

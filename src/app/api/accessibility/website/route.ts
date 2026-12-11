@@ -12,6 +12,7 @@ import { NextRequest, NextResponse } from "next/server";
 import * as cheerio from "cheerio";
 import type { AxeResults } from "axe-core";
 import { auth0 } from "@/lib/auth0";
+import { launchChromiumBrowser } from "@/lib/browser/launch-chromium";
 import { createAdminClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -957,12 +958,9 @@ async function runPlaywrightAxeScan(
   preFetchedHtml?: string,
   isMainPage = true
 ): Promise<{ findings: WebsiteFinding[]; html: string }> {
-  const { chromium } = await import("playwright");
   const axeSource = await getAxeSource();
 
-  const browser = await chromium.launch({
-    headless: true,
-  });
+  const browser = await launchChromiumBrowser();
 
   try {
     const context = await browser.newContext({
@@ -1545,9 +1543,8 @@ async function scanEmbeddedUrlsWithSharedBrowser(
   }> = [];
 
   try {
-    const { chromium } = await import("playwright");
     const axeSource = await getAxeSource();
-    const browser = await chromium.launch({ headless: true });
+    const browser = await launchChromiumBrowser();
 
     try {
       const context = await browser.newContext({
