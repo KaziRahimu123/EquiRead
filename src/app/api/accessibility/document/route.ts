@@ -59,6 +59,7 @@ import {
   type DocumentComplianceReport,
 } from "@/lib/knowledge/document-compliance";
 import { sanitizeDocumentHtml } from "@/lib/knowledge/sanitize-html";
+import { renderPdfPagesWithChromium } from "@/lib/browser/render-pdf-pages";
 import { auth0 } from "@/lib/auth0";
 import { getCurrentRole } from "@/lib/auth/authorization";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -730,6 +731,40 @@ function reconstructStructuredPdfLayout(pdfData: PdfRawDocument): string {
   return blocks.join("\n\n");
 }
 
+async function getPdfPageScreenshots(
+  buffer: Buffer,
+  options: { partial?: number[]; first?: number; desiredWidth: number }
+): Promise<Array<{ pageNumber: number; dataUrl: string }>> {
+  if (!process.env.VERCEL) {
+    try {
+      const { PDFParse } = await import("pdf-parse");
+      const parser = new PDFParse({ data: buffer });
+      try {
+        const shots = await parser.getScreenshot({
+          ...(options.partial ? { partial: options.partial } : {}),
+          ...(options.first ? { first: options.first } : {}),
+          desiredWidth: options.desiredWidth,
+          imageDataUrl: true,
+          imageBuffer: false,
+        });
+        const pages = (shots.pages ?? [])
+          .filter(
+            (p) =>
+              typeof p.dataUrl === "string" &&
+              p.dataUrl.startsWith("data:image/")
+          )
+          .map((p) => ({ pageNumber: p.pageNumber, dataUrl: p.dataUrl }));
+        if (pages.length > 0) return pages;
+      } finally {
+        await parser.destroy().catch(() => {});
+      }
+    } catch {
+      // Fall through to Chromium pdfjs-dist renderer
+    }
+  }
+  return await renderPdfPagesWithChromium(buffer, options);
+}
+
 async function ocrScannedPdfPages(buffer: Buffer): Promise<{
   fullText: string;
   pageTexts: Map<number, string>;
@@ -737,26 +772,11 @@ async function ocrScannedPdfPages(buffer: Buffer): Promise<{
 }> {
   const pageTextsMap = new Map<number, string>();
   const figurePageAltMap = new Map<number, string>();
-  if (process.env.VERCEL) {
-    return { fullText: "", pageTexts: pageTextsMap, figurePageAltMap };
-  }
   try {
-    const { PDFParse } = await import("pdf-parse");
-    const parser = new PDFParse({ data: buffer });
-    let pageImages: Array<{ pageNumber: number; dataUrl: string }> = [];
-    try {
-      const shots = await parser.getScreenshot({
-        desiredWidth: 1500,
-        imageDataUrl: true,
-        imageBuffer: false,
-        first: 10,
-      });
-      pageImages = (shots.pages ?? [])
-        .filter((p) => typeof p.dataUrl === "string" && p.dataUrl.startsWith("data:image/"))
-        .map((p) => ({ pageNumber: p.pageNumber, dataUrl: p.dataUrl }));
-    } finally {
-      await parser.destroy().catch(() => { });
-    }
+    const pageImages = await getPdfPageScreenshots(buffer, {
+      desiredWidth: 1500,
+      first: 10,
+    });
 
     if (pageImages.length === 0) {
       return { fullText: "", pageTexts: pageTextsMap, figurePageAltMap };
@@ -837,7 +857,7 @@ function detectFigureCandidatePages(pdfData: PdfRawDocument): number[] {
     candidates.add(1);
   }
   const figurePattern =
-    /\b(figure\s*\d*|fig\.\s*\d*|chart\s*\d*|graph\s*\d*|diagram\s*\d*|infographic|bar chart|line chart|pie chart|scatter plot|annual change|ppts|proportion|trends?\s+in)\b/i;
+    /\b(figure\s*\d*|fig\.\s*\d*|chart\s*\d*|graph\s*\d*|diagram\s*\d*|infographic|bar chart|line chart|pie chart|scatter plot|annual change|ppts|proportion|trends?\s+in|service demand|requests by category|by category|breakdown|distribution)\b/i;
 
   for (let i = 0; i < pages.length; i++) {
     const pageText = (pages[i]?.Texts ?? [])
@@ -872,35 +892,16 @@ async function extractPdfFigurePages(
 }> {
   const figurePageAltMap = new Map<number, string>();
   const figureImages: EmbeddedImage[] = [];
-  if (process.env.VERCEL) {
-    return { figurePageAltMap, figureImages };
-  }
   const targetPages = detectFigureCandidatePages(pdfData);
   if (targetPages.length === 0) {
     return { figurePageAltMap, figureImages };
   }
 
   try {
-    const { PDFParse } = await import("pdf-parse");
-    const parser = new PDFParse({ data: buffer });
-    let pageShots: Array<{ pageNumber: number; dataUrl: string }> = [];
-    try {
-      const shots = await parser.getScreenshot({
-        partial: targetPages,
-        desiredWidth: 1100,
-        imageDataUrl: true,
-        imageBuffer: false,
-      });
-      pageShots = (shots.pages ?? [])
-        .filter(
-          (p) =>
-            typeof p.dataUrl === "string" &&
-            p.dataUrl.startsWith("data:image/")
-        )
-        .map((p) => ({ pageNumber: p.pageNumber, dataUrl: p.dataUrl }));
-    } finally {
-      await parser.destroy().catch(() => { });
-    }
+    const pageShots = await getPdfPageScreenshots(buffer, {
+      partial: targetPages,
+      desiredWidth: 1100,
+    });
 
     if (pageShots.length === 0) {
       return { figurePageAltMap, figureImages };

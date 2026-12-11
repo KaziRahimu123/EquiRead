@@ -25,6 +25,8 @@ const nextConfig: NextConfig = {
     "/api/accessibility/document": [
       "./node_modules/pdf-parse/**/*",
       "./node_modules/pdfjs-dist/**/*",
+      "./node_modules/@sparticuz/chromium/**/*",
+      "./node_modules/playwright-core/**/*",
     ],
   },
   experimental: {
